@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VHS Studio</string>
+    <string name="shelf_title">VHS STUDIO</string>
+    <string name="shelf_subtitle">ANALOG TAPE DECK &amp; SLIDESHOW LAB</string>
+    <string name="templates_header">CREATE NEW CASSETTE</string>
+    <string name="saved_cassettes_header">MY CASSETTE SHELF</string>
+    <string name="empty_shelf_title">No Tapes on Your Shelf Yet</string>
+    <string name="empty_shelf_hint">Pick a VHS format template above or record directly from your camera to cut your first tape.</string>
+    <string name="process_button">Process</string>
+    <string name="action_add_media">Add Media</string>
+    <string name="action_music">Audio</string>
+    <string name="action_text">Text</string>
+    <string name="action_signal">Signal</string>
+    <string name="action_gen_loss">Gen Loss</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_play_pause">Play or pause preview</string>
+    <string name="cd_record_camera">Record camera as VHS tape</string>
+    <string name="cd_flip_camera">Switch front or rear camera</string>
+    <string name="cd_delete_project">Delete cassette project</string>
+    <string name="cd_edit_project_name">Edit project name</string>
+    <string name="export_folder_name">VHS Recordings</string>
+</resources>

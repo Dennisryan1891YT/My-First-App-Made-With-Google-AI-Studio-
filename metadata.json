@@ -1,0 +1,6 @@
+{
+  "name": "VHS Studio",
+  "description": "Create authentic VHS, S-VHS, W-VHS, D-VHS, and Hollywood 24p tapes and photo slideshows with CRT shaders, VHS audio, custom fonts, and MP4 export to DCIM.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Hd
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Button
@@ -44,6 +46,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,12 +60,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.util.UnstableApi
 import com.example.R
+import com.example.model.ProcessedTapeEntry
 import com.example.model.TapeProject
 import com.example.model.VhsFormatPreset
 import com.example.ui.theme.AnalogAmber
@@ -75,14 +85,24 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@UnstableApi
 @Composable
 fun CassetteShelfScreen(
   projects: List<TapeProject>,
+  processedTapes: List<ProcessedTapeEntry>,
+  onRefreshProcessedTapes: () -> Unit,
   onCreateTemplate: (VhsFormatPreset) -> Unit,
   onOpenCameraRecorder: () -> Unit,
   onOpenProject: (String) -> Unit,
   onDeleteProject: (String) -> Unit,
 ) {
+  val context = LocalContext.current
+  var playingProcessedTape by remember { mutableStateOf<ProcessedTapeEntry?>(null) }
+
+  LaunchedEffect(Unit) {
+    onRefreshProcessedTapes()
+  }
+
   Scaffold(
     containerColor = CrtObsidian,
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -171,7 +191,175 @@ fun CassetteShelfScreen(
           }
         }
 
+        item {
+          Row(
+            modifier = Modifier.fillMaxWidth().testTag("processed_vhs_tapes_section"),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = stringResource(R.string.processed_tapes_header),
+              style = MaterialTheme.typography.titleSmall,
+              color = PhosphorCyan,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Text(
+                text = "${processedTapes.size} DONE",
+                style = MaterialTheme.typography.labelSmall,
+                color = TapeMutedText,
+              )
+              IconButton(
+                onClick = onRefreshProcessedTapes,
+                modifier = Modifier.testTag("refresh_processed_tapes_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.Refresh,
+                  contentDescription = stringResource(R.string.cd_refresh_processed_tapes),
+                  tint = PhosphorCyan,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+            }
+          }
+        }
+
+        if (processedTapes.isEmpty()) {
+          item {
+            Surface(
+              shape = RoundedCornerShape(18.dp),
+              color = CrtDeckCharcoal,
+              border = BorderStroke(1.dp, TapeSubtleBorder),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.Movie,
+                  contentDescription = null,
+                  tint = PhosphorCyan.copy(alpha = 0.7f),
+                  modifier = Modifier.size(26.dp),
+                )
+                Text(
+                  text = stringResource(R.string.processed_tapes_empty),
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = TapeMutedText,
+                )
+              }
+            }
+          }
+        } else {
+          items(processedTapes, key = { "processed_${it.uriString}" }) { entry ->
+            ProcessedTapeCard(
+              entry = entry,
+              onPlay = { playingProcessedTape = entry },
+              onShare = { shareProcessedTape(context, entry) },
+            )
+          }
+        }
+
         item { Spacer(modifier = Modifier.height(24.dp)) }
+      }
+    }
+  }
+
+  playingProcessedTape?.let { entry ->
+    ProcessedVideoPlayerDialog(
+      entry = entry,
+      onDismiss = { playingProcessedTape = null },
+    )
+  }
+}
+
+@Composable
+private fun ProcessedTapeCard(
+  entry: ProcessedTapeEntry,
+  onPlay: () -> Unit,
+  onShare: () -> Unit,
+) {
+  val formattedDate =
+    SimpleDateFormat("MMM d • HH:mm", Locale.getDefault()).format(Date(entry.timestampMs))
+  val metaLine =
+    buildString {
+      if (!entry.formatBadge.isNullOrBlank()) {
+        append(entry.formatBadge)
+        append(" • ")
+      }
+      if (entry.width > 0 && entry.height > 0) {
+        append("${entry.width}×${entry.height}")
+      } else {
+        append("MP4")
+      }
+      if (entry.durationMs > 0L) {
+        append(" • ${formatProcessedTime(entry.durationMs)}")
+      }
+    }
+
+  Card(
+    modifier =
+      Modifier.fillMaxWidth()
+        .testTag("processed_tape_card_${entry.projectId ?: entry.fileName}")
+        .clickable(onClick = onPlay),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.cardColors(containerColor = Color(0xFF111824)),
+    border = BorderStroke(1.dp, PhosphorCyan.copy(alpha = 0.45f)),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = PhosphorCyan.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, PhosphorCyan.copy(alpha = 0.55f)),
+        modifier = Modifier.size(width = 64.dp, height = 50.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Filled.PlayArrow,
+            contentDescription = stringResource(R.string.cd_play_processed_tape),
+            tint = PhosphorCyan,
+            modifier = Modifier.size(28.dp),
+          )
+        }
+      }
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+          text = entry.title,
+          style = MaterialTheme.typography.titleMedium,
+          color = TapeLabelCream,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = metaLine,
+          fontFamily = ShareTechMonoFamily,
+          style = MaterialTheme.typography.labelSmall,
+          color = PhosphorCyan,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = "Done • $formattedDate • ${entry.savedLocationLabel}",
+          style = MaterialTheme.typography.bodySmall,
+          color = TapeMutedText,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      IconButton(
+        onClick = onShare,
+        modifier = Modifier.testTag("share_processed_tape_${entry.projectId ?: entry.fileName}"),
+      ) {
+        Icon(
+          imageVector = Icons.Filled.Share,
+          contentDescription = stringResource(R.string.cd_share_processed_tape),
+          tint = AnalogAmber,
+          modifier = Modifier.size(20.dp),
+        )
       }
     }
   }

@@ -16,6 +16,7 @@ import com.example.media.VhsPreviewStaticPlayer
 import com.example.model.DeviceAudioTrack
 import com.example.model.GenerationLossConfig
 import com.example.model.MediaClipType
+import com.example.model.ProcessedTapeEntry
 import com.example.model.TapeProject
 import com.example.model.TextOverlayItem
 import com.example.model.TimelineClip
@@ -30,6 +31,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -72,7 +75,50 @@ class VhsStudioViewModel(application: Application) : AndroidViewModel(applicatio
   private val _defaultPhotoDurationMs = MutableStateFlow(3500L)
   val defaultPhotoDurationMs: StateFlow<Long> = _defaultPhotoDurationMs.asStateFlow()
 
+  private val _isImportingMedia = MutableStateFlow(false)
+  val isImportingMedia: StateFlow<Boolean> = _isImportingMedia.asStateFlow()
+
+  private val _mediaStoreProcessedTapes = MutableStateFlow<List<ProcessedTapeEntry>>(emptyList())
+  val processedTapes: StateFlow<List<ProcessedTapeEntry>> =
+    combine(_mediaStoreProcessedTapes, allProjects) { storeEntries, projects ->
+        MediaStorageHelper.mergeProcessedTapes(storeEntries, projects)
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = emptyList(),
+      )
+
   private var playbackTickerJob: Job? = null
+  private var lastPersistedExportUri: String? = null
+
+  init {
+    refreshProcessedTapes()
+    viewModelScope.launch {
+      exportManager.exportState.collect { state ->
+        if (state is ExportState.Success) {
+          val uriStr = state.outputUri.toString()
+          if (uriStr != lastPersistedExportUri) {
+            lastPersistedExportUri = uriStr
+            val current = _activeProject.value
+            if (current != null && current.lastExportedUri != uriStr) {
+              val updated =
+                current.copy(lastExportedUri = uriStr, updatedAtMs = System.currentTimeMillis())
+              _activeProject.value = updated
+              repository.saveProject(updated)
+            }
+            refreshProcessedTapes()
+          }
+        }
+      }
+    }
+  }
+
+  fun refreshProcessedTapes() {
+    viewModelScope.launch {
+      _mediaStoreProcessedTapes.value = MediaStorageHelper.queryProcessedVhsVideos(appContext)
+    }
+  }
 
   fun createProject(
     preset: VhsFormatPreset,
@@ -107,6 +153,9 @@ class VhsStudioViewModel(application: Application) : AndroidViewModel(applicatio
       if (_activeProject.value?.id == projectId) {
         _activeProject.value = null
       }
+      val remaining = repository.allProjects.first()
+      MediaStorageHelper.cleanupUnreferencedProjectMedia(appContext, remaining)
+      refreshProcessedTapes()
     }
   }
 
@@ -130,16 +179,21 @@ class VhsStudioViewModel(application: Application) : AndroidViewModel(applicatio
     if (uris.isEmpty()) return
     val photoDur = _defaultPhotoDurationMs.value
     viewModelScope.launch {
-      val newClips =
-        uris.map { uri ->
-          MediaStorageHelper.buildTimelineClip(
-            context = appContext,
-            uri = uri,
-            forcedType = forcedType,
-            defaultPhotoDurationMs = photoDur,
-          )
-        }
-      updateProject { it.copy(clips = it.clips + newClips) }
+      _isImportingMedia.value = true
+      try {
+        val newClips =
+          uris.map { uri ->
+            MediaStorageHelper.buildTimelineClip(
+              context = appContext,
+              uri = uri,
+              forcedType = forcedType,
+              defaultPhotoDurationMs = photoDur,
+            )
+          }
+        updateProject { it.copy(clips = it.clips + newClips) }
+      } finally {
+        _isImportingMedia.value = false
+      }
     }
   }
 
@@ -223,9 +277,14 @@ class VhsStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun setAudioTrack(uri: Uri, displayName: String? = null) {
-    val resolvedName = displayName ?: MediaStorageHelper.queryDisplayName(appContext, uri) ?: "Audio Track"
-    updateProject {
-      it.copy(audioTrackUri = uri.toString(), audioTrackName = resolvedName)
+    viewModelScope.launch {
+      val resolvedName =
+        displayName ?: MediaStorageHelper.queryDisplayName(appContext, uri) ?: "Audio Track"
+      val persistentUri =
+        MediaStorageHelper.persistAudioUriIfNeeded(appContext, uri, resolvedName)
+      updateProject {
+        it.copy(audioTrackUri = persistentUri, audioTrackName = resolvedName)
+      }
     }
   }
 
@@ -455,7 +514,9 @@ class VhsStudioViewModel(application: Application) : AndroidViewModel(applicatio
     val state = exportState.value
     if (state is ExportState.Success) {
       updateProject { it.copy(lastExportedUri = state.outputUri.toString()) }
+      refreshProcessedTapes()
     }
+    lastPersistedExportUri = null
     exportManager.resetState()
   }
 

@@ -52,11 +52,15 @@ class MainActivity : ComponentActivity() {
         val deviceAudioTracks by viewModel.deviceAudioTracks.collectAsStateWithLifecycle()
         val customFonts by viewModel.customFonts.collectAsStateWithLifecycle()
         val exportState by viewModel.exportState.collectAsStateWithLifecycle()
+        val processedTapes by viewModel.processedTapes.collectAsStateWithLifecycle()
+        val isImportingMedia by viewModel.isImportingMedia.collectAsStateWithLifecycle()
 
         NavHost(navController = navController, startDestination = ShelfRoute) {
           composable<ShelfRoute> {
             CassetteShelfScreen(
               projects = allProjects,
+              processedTapes = processedTapes,
+              onRefreshProcessedTapes = viewModel::refreshProcessedTapes,
               onCreateTemplate = { preset ->
                 viewModel.createProject(preset) { createdId ->
                   navController.navigate(EditorRoute(createdId))
@@ -98,6 +102,7 @@ class MainActivity : ComponentActivity() {
                 deviceAudioTracks = deviceAudioTracks,
                 customFonts = customFonts,
                 exportState = exportState,
+                isImportingMedia = isImportingMedia,
                 onBack = {
                   viewModel.pausePreview()
                   navController.popBackStack()

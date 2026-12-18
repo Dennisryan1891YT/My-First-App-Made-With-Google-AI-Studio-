@@ -17,14 +17,20 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import com.example.model.DeviceAudioTrack
 import com.example.model.MediaClipType
+import com.example.model.ProcessedTapeEntry
+import com.example.model.TapeProject
 import com.example.model.TimelineClip
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 object MediaStorageHelper {
+  private const val PROJECT_MEDIA_DIR = "vhs_project_media"
+  private const val PROJECT_AUDIO_DIR = "vhs_project_audio"
   suspend fun queryDeviceAudioTracks(context: Context): List<DeviceAudioTrack> =
     withContext(Dispatchers.IO) {
       val results = mutableListOf<DeviceAudioTrack>()
@@ -98,14 +104,279 @@ object MediaStorageHelper {
         } else {
           defaultPhotoDurationMs
         }
+      val persistentUriString =
+        persistMediaUriIfNeeded(
+          context = context,
+          uri = uri,
+          subDirName = PROJECT_MEDIA_DIR,
+          mimeHint = mime,
+          displayNameHint = name,
+          fallbackExtension = if (isVideo) "mp4" else "jpg",
+        )
       TimelineClip(
-        uriString = uri.toString(),
+        uriString = persistentUriString,
         displayName = name,
         type = if (isVideo) MediaClipType.VIDEO else MediaClipType.PHOTO,
         durationMs = duration,
         staticCutTransition = !isVideo,
       )
     }
+
+  suspend fun persistAudioUriIfNeeded(
+    context: Context,
+    uri: Uri,
+    displayNameHint: String? = null,
+  ): String =
+    withContext(Dispatchers.IO) {
+      val mime = context.contentResolver.getType(uri).orEmpty()
+      val name = displayNameHint ?: queryDisplayName(context, uri)
+      persistMediaUriIfNeeded(
+        context = context,
+        uri = uri,
+        subDirName = PROJECT_AUDIO_DIR,
+        mimeHint = mime,
+        displayNameHint = name,
+        fallbackExtension = "m4a",
+      )
+    }
+
+  private fun persistMediaUriIfNeeded(
+    context: Context,
+    uri: Uri,
+    subDirName: String,
+    mimeHint: String,
+    displayNameHint: String?,
+    fallbackExtension: String,
+  ): String {
+    if (uri.scheme == "file") {
+      val srcPath = uri.path
+      if (!srcPath.isNullOrBlank()) {
+        val srcFile = File(srcPath)
+        val filesRoot = runCatching { context.filesDir.canonicalPath }.getOrNull()
+        val srcCanonical = runCatching { srcFile.canonicalPath }.getOrNull()
+        if (srcFile.exists() && filesRoot != null && srcCanonical?.startsWith(filesRoot) == true) {
+          return uri.toString()
+        }
+        if (srcFile.exists() && srcFile.canRead()) {
+          val destDir = File(context.filesDir, subDirName).apply { mkdirs() }
+          val ext = srcFile.extension.lowercase().ifBlank { fallbackExtension }
+          val destFile = File(destDir, "${UUID.randomUUID()}.$ext")
+          val copied =
+            runCatching {
+                srcFile.inputStream().use { input ->
+                  destFile.outputStream().use { output -> input.copyTo(output, bufferSize = 64 * 1024) }
+                }
+                destFile.exists() && destFile.length() > 0L
+              }
+              .getOrDefault(false)
+          if (copied) return Uri.fromFile(destFile).toString()
+          runCatching { destFile.delete() }
+        }
+      }
+      return uri.toString()
+    }
+
+    val destDir = File(context.filesDir, subDirName).apply { mkdirs() }
+    val nameExt =
+      displayNameHint
+        ?.substringAfterLast('.', "")
+        ?.lowercase()
+        ?.takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) }
+    val mimeExt =
+      mimeHint
+        .takeIf { it.isNotBlank() }
+        ?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+        ?.lowercase()
+    val ext = nameExt ?: mimeExt ?: fallbackExtension
+    val destFile = File(destDir, "${UUID.randomUUID()}.$ext")
+
+    val copied =
+      runCatching {
+          context.contentResolver.openInputStream(uri)?.use { input ->
+            destFile.outputStream().use { output -> input.copyTo(output, bufferSize = 64 * 1024) }
+          } ?: return@runCatching false
+          destFile.exists() && destFile.length() > 0L
+        }
+        .getOrDefault(false)
+
+    if (copied) {
+      return Uri.fromFile(destFile).toString()
+    }
+
+    runCatching { destFile.delete() }
+    runCatching {
+      context.contentResolver.takePersistableUriPermission(
+        uri,
+        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+      )
+    }
+    return uri.toString()
+  }
+
+  suspend fun cleanupUnreferencedProjectMedia(
+    context: Context,
+    remainingProjects: List<TapeProject>,
+  ) =
+    withContext(Dispatchers.IO) {
+      val referencedPaths = mutableSetOf<String>()
+      remainingProjects.forEach { proj ->
+        proj.clips.forEach { clip ->
+          val u = Uri.parse(clip.uriString)
+          if (u.scheme == "file" && u.path != null) {
+            runCatching { referencedPaths.add(File(u.path!!).canonicalPath) }
+          }
+        }
+        proj.audioTrackUri?.let { audioStr ->
+          val u = Uri.parse(audioStr)
+          if (u.scheme == "file" && u.path != null) {
+            runCatching { referencedPaths.add(File(u.path!!).canonicalPath) }
+          }
+        }
+      }
+      listOf(PROJECT_MEDIA_DIR, PROJECT_AUDIO_DIR).forEach { dirName ->
+        val dir = File(context.filesDir, dirName)
+        if (dir.exists()) {
+          dir.listFiles()?.forEach { file ->
+            val canonical = runCatching { file.canonicalPath }.getOrNull()
+            if (canonical != null && canonical !in referencedPaths) {
+              runCatching { file.delete() }
+            }
+          }
+        }
+      }
+    }
+
+  suspend fun queryProcessedVhsVideos(context: Context): List<ProcessedTapeEntry> =
+    withContext(Dispatchers.IO) {
+      val results = mutableListOf<ProcessedTapeEntry>()
+      val projection =
+        mutableListOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.DURATION,
+            MediaStore.Video.Media.WIDTH,
+            MediaStore.Video.Media.HEIGHT,
+            MediaStore.Video.Media.DATE_MODIFIED,
+            MediaStore.Video.Media.SIZE,
+          )
+          .toTypedArray()
+      val selection =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?"
+        } else {
+          @Suppress("DEPRECATION") "${MediaStore.Video.Media.DATA} LIKE ?"
+        }
+      val selectionArgs =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          arrayOf("%VHS Recordings%")
+        } else {
+          arrayOf("%/VHS Recordings/%")
+        }
+      val sortOrder = "${MediaStore.Video.Media.DATE_MODIFIED} DESC"
+
+      runCatching {
+        context.contentResolver
+          .query(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            selection,
+            selectionArgs,
+            sortOrder,
+          )
+          ?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+            val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+            val wCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
+            val hCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
+            val modCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_MODIFIED)
+            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+
+            while (cursor.moveToNext() && results.size < 150) {
+              val size = cursor.getLong(sizeCol)
+              if (size <= 0L) continue
+              val id = cursor.getLong(idCol)
+              val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+              val fileName = cursor.getString(nameCol) ?: "VHS_Recording.mp4"
+              val title = fileName.removeSuffix(".mp4").removeSuffix(".MP4")
+              val durationMs = cursor.getLong(durCol).coerceAtLeast(0L)
+              val width = cursor.getInt(wCol).coerceAtLeast(0)
+              val height = cursor.getInt(hCol).coerceAtLeast(0)
+              val dateModMs = cursor.getLong(modCol).coerceAtLeast(0L) * 1000L
+              results.add(
+                ProcessedTapeEntry(
+                  uriString = uri.toString(),
+                  title = title,
+                  fileName = fileName,
+                  durationMs = durationMs,
+                  width = width,
+                  height = height,
+                  timestampMs = dateModMs,
+                )
+              )
+            }
+          }
+      }
+      results
+    }
+
+  fun mergeProcessedTapes(
+    mediaStoreEntries: List<ProcessedTapeEntry>,
+    projects: List<TapeProject>,
+  ): List<ProcessedTapeEntry> {
+    val byUri = LinkedHashMap<String, ProcessedTapeEntry>()
+    val projectByUri =
+      projects.filter { !it.lastExportedUri.isNullOrBlank() }.associateBy { it.lastExportedUri!! }
+    val projectByFileName =
+      projects
+        .filter { !it.lastExportedUri.isNullOrBlank() }
+        .associateBy { "${it.sanitizedFileName()}.mp4".lowercase() }
+
+    mediaStoreEntries.forEach { entry ->
+      val matched =
+        projectByUri[entry.uriString] ?: projectByFileName[entry.fileName.lowercase()]
+      val enriched =
+        if (matched != null) {
+          entry.copy(
+            title = matched.name,
+            projectId = matched.id,
+            formatBadge = matched.formatPreset.badge,
+            width = if (entry.width > 0) entry.width else matched.outputDimensions().first,
+            height = if (entry.height > 0) entry.height else matched.outputDimensions().second,
+          )
+        } else {
+          entry
+        }
+      byUri[entry.uriString] = enriched
+    }
+
+    projects
+      .filter { !it.lastExportedUri.isNullOrBlank() }
+      .forEach { project ->
+        val uriStr = project.lastExportedUri!!
+        val expectedFile = "${project.sanitizedFileName()}.mp4".lowercase()
+        val alreadyPresent =
+          byUri.containsKey(uriStr) ||
+            byUri.values.any { it.projectId == project.id || it.fileName.lowercase() == expectedFile }
+        if (!alreadyPresent) {
+          val (outW, outH) = project.outputDimensions()
+          byUri[uriStr] =
+            ProcessedTapeEntry(
+              uriString = uriStr,
+              title = project.name,
+              fileName = "${project.sanitizedFileName()}.mp4",
+              durationMs = project.totalDurationMs(),
+              width = outW,
+              height = outH,
+              timestampMs = project.updatedAtMs,
+              projectId = project.id,
+              formatBadge = project.formatPreset.badge,
+            )
+        }
+      }
+
+    return byUri.values.sortedByDescending { it.timestampMs }
+  }
 
   fun queryDisplayName(context: Context, uri: Uri): String? {
     runCatching {

@@ -38,13 +38,16 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -126,10 +129,18 @@ fun AddMediaAndIntroSheet(
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+  val mediaAndVideoPicker =
+    rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(25)) { uris ->
+      if (uris.isNotEmpty()) {
+        onAddUris(uris, null)
+        onDismiss()
+      }
+    }
+
   val videoPicker =
-    rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-      if (uri != null) {
-        onAddUris(listOf(uri), MediaClipType.VIDEO)
+    rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(25)) { uris ->
+      if (uris.isNotEmpty()) {
+        onAddUris(uris, MediaClipType.VIDEO)
         onDismiss()
       }
     }
@@ -158,6 +169,21 @@ fun AddMediaAndIntroSheet(
     ) {
       Text("Add Media & VHS Tape Intro", style = MaterialTheme.typography.headlineSmall)
 
+      Button(
+        onClick = {
+          mediaAndVideoPicker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+          )
+        },
+        colors = ButtonDefaults.buttonColors(containerColor = AnalogAmber, contentColor = CrtObsidian),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().height(54.dp).testTag("add_photos_and_videos_button"),
+      ) {
+        Icon(Icons.Filled.VideoLibrary, contentDescription = null)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Select Multiple Photos & Videos", fontWeight = FontWeight.Bold)
+      }
+
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Button(
           onClick = {
@@ -171,7 +197,7 @@ fun AddMediaAndIntroSheet(
         ) {
           Icon(Icons.Filled.Movie, contentDescription = null, tint = PhosphorCyan)
           Spacer(modifier = Modifier.width(8.dp))
-          Text("Add Video")
+          Text("Add Videos")
         }
 
         Button(
@@ -189,6 +215,12 @@ fun AddMediaAndIntroSheet(
           Text("Add Photos")
         }
       }
+
+      Text(
+        text = "Selected photos and videos are saved inside this project so they stay after closing the app.",
+        style = MaterialTheme.typography.bodySmall,
+        color = TapeMutedText,
+      )
 
       Button(
         onClick = {
@@ -530,6 +562,7 @@ fun TextOverlaySheet(
   val context = LocalContext.current
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+  var editingId by remember { mutableStateOf<String?>(null) }
   var textInput by remember { mutableStateOf("REC 1994") }
   var selectedTab by remember { mutableIntStateOf(0) }
   var selectedFont by remember { mutableStateOf(VhsFontResolver.builtInFonts.first()) }
@@ -566,6 +599,23 @@ fun TextOverlaySheet(
       0xFF69F0AE.toInt(),
     )
 
+  fun loadForEditing(item: TextOverlayItem) {
+    editingId = item.id
+    textInput = item.text
+    selectedTab =
+      when (item.fontSource) {
+        FontSourceType.BUILT_IN -> 0
+        FontSourceType.SYSTEM -> 1
+        FontSourceType.CUSTOM_FILE -> 2
+      }
+    selectedFont = FontOption(item.fontSource, item.fontKey, item.fontDisplayName)
+    fontSize = item.fontSizeSp
+    posX = item.xFraction
+    posY = item.yFraction
+    rotationDeg = item.rotationDegrees
+    selectedColor = item.colorArgb
+  }
+
   ModalBottomSheet(
     onDismissRequest = onDismiss,
     sheetState = sheetState,
@@ -580,7 +630,34 @@ fun TextOverlaySheet(
           .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Text("Add Tape Text (Moves With Video)", style = MaterialTheme.typography.headlineSmall)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          if (editingId != null) "Edit Tape Text & Font" else "Add Tape Text (Moves With Video)",
+          style = MaterialTheme.typography.headlineSmall,
+          modifier = Modifier.weight(1f),
+        )
+        if (editingId != null) {
+          OutlinedButton(
+            onClick = {
+              editingId = null
+              textInput = "REC 1994"
+              selectedTab = 0
+              selectedFont = VhsFontResolver.builtInFonts.first()
+              fontSize = 38f
+              posX = 0.5f
+              posY = 0.82f
+              rotationDeg = 0f
+              selectedColor = 0xFFF3EFE6.toInt()
+            }
+          ) {
+            Text("New")
+          }
+        }
+      }
 
       OutlinedTextField(
         value = textInput,
@@ -642,8 +719,9 @@ fun TextOverlaySheet(
       Button(
         onClick = {
           if (textInput.isNotBlank()) {
-            onUpsertText(
-              TextOverlayItem(
+            val existing = editingId?.let { id -> project.textOverlays.firstOrNull { it.id == id } }
+            val next =
+              existing?.copy(
                 text = textInput,
                 fontSource = selectedFont.sourceType,
                 fontKey = selectedFont.key,
@@ -654,24 +732,41 @@ fun TextOverlaySheet(
                 colorArgb = selectedColor,
                 rotationDegrees = rotationDeg,
               )
-            )
+                ?: TextOverlayItem(
+                  text = textInput,
+                  fontSource = selectedFont.sourceType,
+                  fontKey = selectedFont.key,
+                  fontDisplayName = selectedFont.displayName,
+                  xFraction = posX,
+                  yFraction = posY,
+                  fontSizeSp = fontSize,
+                  colorArgb = selectedColor,
+                  rotationDegrees = rotationDeg,
+                )
+            onUpsertText(next)
+            editingId = null
           }
         },
         colors = ButtonDefaults.buttonColors(containerColor = AnalogAmber, contentColor = CrtObsidian),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("add_text_overlay_button"),
       ) {
-        Text("Bake Text Onto VHS Tape")
+        Text(if (editingId != null) "Update Tape Title" else "Bake Text Onto VHS Tape")
       }
 
       if (project.textOverlays.isNotEmpty()) {
         HorizontalDivider(color = TapeSubtleBorder)
-        Text("Active Tape Titles", style = MaterialTheme.typography.titleSmall, color = PhosphorCyan)
+        Text("Active Tape Titles (Tap to edit)", style = MaterialTheme.typography.titleSmall, color = PhosphorCyan)
         project.textOverlays.forEach { item ->
+          val isEditing = item.id == editingId
           Surface(
             shape = RoundedCornerShape(12.dp),
             color = CrtElevatedSurface,
-            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, if (isEditing) PhosphorCyan else TapeSubtleBorder),
+            modifier =
+              Modifier.fillMaxWidth()
+                .clickable { loadForEditing(item) }
+                .testTag("text_title_item_${item.id}"),
           ) {
             Row(
               modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -682,7 +777,15 @@ fun TextOverlaySheet(
                 Text(item.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(item.fontDisplayName, style = MaterialTheme.typography.bodyMedium, color = TapeMutedText)
               }
-              IconButton(onClick = { onRemoveText(item.id) }) {
+              IconButton(onClick = { loadForEditing(item) }) {
+                Icon(Icons.Filled.Edit, contentDescription = "Edit text and font", tint = AnalogAmber)
+              }
+              IconButton(
+                onClick = {
+                  if (editingId == item.id) editingId = null
+                  onRemoveText(item.id)
+                }
+              ) {
                 Icon(Icons.Filled.DeleteOutline, contentDescription = "Remove text", tint = VhsCrimson)
               }
             }
@@ -898,6 +1001,11 @@ fun GenerationLossSheet(
       }
 
       if (gl.enabled) {
+        Text(
+          text = "Generation Loss is baked into the processed MP4 in DCIM/VHS Recordings. Toggle preview below to inspect it before processing.",
+          style = MaterialTheme.typography.bodySmall,
+          color = TapeMutedText,
+        )
         Button(
           onClick = {
             onPreviewGenLoss()
@@ -926,6 +1034,7 @@ fun ProcessExportSheet(
   onOpenAspectRatioSheet: () -> Unit,
   onStartExport: () -> Unit,
   onCancelExport: () -> Unit,
+  onPreviewProcessedVideo: (Uri) -> Unit,
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1157,11 +1266,20 @@ fun ProcessExportSheet(
           ) {
             Column(
               modifier = Modifier.fillMaxWidth().padding(14.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               Text("VHS Tape Saved!", style = MaterialTheme.typography.titleMedium, color = PhosphorCyan)
               Text("Saved to ${exportState.displayPath}", style = MaterialTheme.typography.bodyMedium)
-              Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+              Button(
+                onClick = { onPreviewProcessedVideo(exportState.outputUri) },
+                colors = ButtonDefaults.buttonColors(containerColor = AnalogAmber, contentColor = CrtObsidian),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("preview_processed_export_button"),
+              ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Preview Processed Tape", fontWeight = FontWeight.Bold)
+              }
+              OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                 Text("Done")
               }
             }

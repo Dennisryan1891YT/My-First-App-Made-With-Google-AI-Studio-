@@ -2,6 +2,8 @@ package com.example.ui
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,23 +48,29 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -79,6 +88,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -90,9 +100,12 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.media.ExportState
 import com.example.media.FontOption
+import com.example.media.VhsFontResolver
 import com.example.model.DeviceAudioTrack
+import com.example.model.FontSourceType
 import com.example.model.GenerationLossConfig
 import com.example.model.MediaClipType
+import com.example.model.ProcessedTapeEntry
 import com.example.model.TapeProject
 import com.example.model.TextOverlayItem
 import com.example.model.TimelineClip
@@ -138,6 +151,7 @@ fun VhsEditorScreen(
   deviceAudioTracks: List<DeviceAudioTrack>,
   customFonts: List<FontOption>,
   exportState: ExportState,
+  isImportingMedia: Boolean = false,
   onBack: () -> Unit,
   onRenameProject: (String) -> Unit,
   onTogglePlayPause: () -> Unit,
@@ -179,6 +193,8 @@ fun VhsEditorScreen(
   var selectedStickerId by remember { mutableStateOf<String?>(null) }
   var editingTextItem by remember { mutableStateOf<TextOverlayItem?>(null) }
   var editingStickerItem by remember { mutableStateOf<VhsStickerItem?>(null) }
+  var showGenLossPreview by remember(project.id) { mutableStateOf(false) }
+  var previewProcessedEntry by remember { mutableStateOf<ProcessedTapeEntry?>(null) }
 
   val totalDurationMs = project.totalDurationMs()
 
@@ -276,14 +292,41 @@ fun VhsEditorScreen(
               .verticalScroll(rememberScrollState()),
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+          if (isImportingMedia) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = CrtElevatedSurface,
+              border = BorderStroke(1.dp, AnalogAmber),
+              modifier = Modifier.fillMaxWidth().testTag("importing_media_banner"),
+            ) {
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Text(
+                  text = "Saving selected photos & videos into project…",
+                  fontFamily = ShareTechMonoFamily,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = AnalogAmber,
+                )
+                LinearProgressIndicator(
+                  modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                  color = PhosphorCyan,
+                  trackColor = CrtObsidian,
+                )
+              }
+            }
+          }
+
           CrtPreviewMonitor(
             project = project,
             playheadMs = playheadMs,
             seekNonce = seekNonce,
             isPlaying = isPlaying,
-            suspendPlayers = exportState is ExportState.Exporting,
+            suspendPlayers = exportState is ExportState.Exporting || previewProcessedEntry != null,
             selectedTextId = selectedTextId,
             selectedStickerId = selectedStickerId,
+            showGenLossPreview = showGenLossPreview,
             onSelectText = { selectedTextId = it },
             onSelectSticker = { selectedStickerId = it },
             onUpdateTextOverlay = onUpsertText,
@@ -292,7 +335,9 @@ fun VhsEditorScreen(
             onUpdateSticker = onUpsertSticker,
             onEditStickerRequested = { editingStickerItem = it },
             onRemoveSticker = onRemoveSticker,
+            onToggleGenLossPreview = { showGenLossPreview = !showGenLossPreview },
             onJumpToGenLoss = {
+              showGenLossPreview = true
               val gl = project.generationLoss
               onSeekTo((gl.startMs + (gl.durationMs / 4L).coerceAtMost(600L)).coerceAtMost(totalDurationMs))
             },
@@ -519,11 +564,44 @@ fun VhsEditorScreen(
 
   // Inline Edit Text Dialog (opened from selected text border / double-tap on video)
   editingTextItem?.let { initialText ->
+    val context = LocalContext.current
     val liveItem = project.textOverlays.firstOrNull { it.id == initialText.id } ?: initialText
     var draftText by remember(liveItem.id) { mutableStateOf(liveItem.text) }
+    var draftFontTab by remember(liveItem.id) {
+      mutableIntStateOf(
+        when (liveItem.fontSource) {
+          FontSourceType.BUILT_IN -> 0
+          FontSourceType.SYSTEM -> 1
+          FontSourceType.CUSTOM_FILE -> 2
+        }
+      )
+    }
+    var draftFont by remember(liveItem.id) {
+      mutableStateOf(
+        FontOption(liveItem.fontSource, liveItem.fontKey, liveItem.fontDisplayName)
+      )
+    }
     var draftSize by remember(liveItem.id) { mutableStateOf(liveItem.fontSizeSp) }
     var draftRotation by remember(liveItem.id) { mutableStateOf(liveItem.rotationDegrees) }
     var draftColor by remember(liveItem.id) { mutableStateOf(liveItem.colorArgb) }
+
+    val inlineFontPicker =
+      rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+          onImportCustomFont(uri)?.let { imported ->
+            draftFont = imported
+            draftFontTab = 2
+          }
+        }
+      }
+
+    val fontOptions =
+      when (draftFontTab) {
+        0 -> VhsFontResolver.builtInFonts
+        1 -> VhsFontResolver.systemFonts
+        else -> customFonts
+      }
+
     val swatches =
       listOf(
         0xFFF3EFE6.toInt(),
@@ -536,7 +614,7 @@ fun VhsEditorScreen(
     AlertDialog(
       onDismissRequest = { editingTextItem = null },
       containerColor = CrtDeckCharcoal,
-      title = { Text("Edit Text on Video") },
+      title = { Text("Edit Text & Font") },
       text = {
         Column(
           modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -548,6 +626,42 @@ fun VhsEditorScreen(
             label = { Text("Text") },
             modifier = Modifier.fillMaxWidth().testTag("inline_edit_text_input"),
           )
+
+          Text(
+            text = "Font: ${draftFont.displayName}",
+            fontFamily = ShareTechMonoFamily,
+            style = MaterialTheme.typography.labelSmall,
+            color = AnalogAmber,
+          )
+          TabRow(selectedTabIndex = draftFontTab, containerColor = CrtElevatedSurface) {
+            Tab(selected = draftFontTab == 0, onClick = { draftFontTab = 0 }, text = { Text("Built-in") })
+            Tab(selected = draftFontTab == 1, onClick = { draftFontTab = 1 }, text = { Text("System") })
+            Tab(selected = draftFontTab == 2, onClick = { draftFontTab = 2 }, text = { Text("Custom") })
+          }
+          if (draftFontTab == 2) {
+            OutlinedButton(
+              onClick = { inlineFontPicker.launch(arrayOf("*/*")) },
+              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("inline_import_font_button"),
+            ) {
+              Icon(Icons.Filled.UploadFile, contentDescription = null)
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Import .ttf / .otf")
+            }
+          }
+          LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(fontOptions, key = { "${it.sourceType}_${it.key}" }) { option ->
+              val fontFam =
+                remember(option) {
+                  VhsFontResolver.resolveComposeFontFamily(context, option.sourceType, option.key)
+                }
+              FilterChip(
+                selected = draftFont.key == option.key && draftFont.sourceType == option.sourceType,
+                onClick = { draftFont = option },
+                label = { Text(option.displayName, fontFamily = fontFam) },
+              )
+            }
+          }
+
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             swatches.forEach { argb ->
               val sel = draftColor == argb
@@ -584,6 +698,9 @@ fun VhsEditorScreen(
               onUpsertText(
                 liveItem.copy(
                   text = draftText,
+                  fontSource = draftFont.sourceType,
+                  fontKey = draftFont.key,
+                  fontDisplayName = draftFont.displayName,
                   fontSizeSp = draftSize,
                   rotationDegrees = draftRotation,
                   colorArgb = draftColor,
@@ -712,6 +829,7 @@ fun VhsEditorScreen(
         project = project,
         onUpdateGenLoss = onUpdateGenLoss,
         onPreviewGenLoss = {
+          showGenLossPreview = true
           val gl = project.generationLoss
           onSeekTo((gl.startMs + (gl.durationMs / 4L).coerceAtMost(600L)).coerceAtMost(totalDurationMs))
         },
@@ -732,11 +850,34 @@ fun VhsEditorScreen(
         onOpenAspectRatioSheet = { activeSheet = ActiveEditorSheet.ASPECT_RATIO },
         onStartExport = onStartExport,
         onCancelExport = onCancelExport,
+        onPreviewProcessedVideo = { uri ->
+          val (outW, outH) = project.outputDimensions()
+          previewProcessedEntry =
+            ProcessedTapeEntry(
+              uriString = uri.toString(),
+              title = project.name,
+              fileName = "${project.sanitizedFileName()}.mp4",
+              durationMs = project.totalDurationMs(),
+              width = outW,
+              height = outH,
+              projectId = project.id,
+              formatBadge = project.formatPreset.badge,
+            )
+          onResetExportState()
+          activeSheet = ActiveEditorSheet.NONE
+        },
         onDismiss = {
           onResetExportState()
           activeSheet = ActiveEditorSheet.NONE
         },
       )
+  }
+
+  previewProcessedEntry?.let { entry ->
+    ProcessedVideoPlayerDialog(
+      entry = entry,
+      onDismiss = { previewProcessedEntry = null },
+    )
   }
 }
 

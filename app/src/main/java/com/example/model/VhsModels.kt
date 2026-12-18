@@ -345,3 +345,17 @@ data class DeviceAudioTrack(
   val mimeType: String,
   val extension: String,
 )
+
+data class ProcessedTapeEntry(
+  val uriString: String,
+  val title: String,
+  val fileName: String,
+  val durationMs: Long = 0L,
+  val width: Int = 0,
+  val height: Int = 0,
+  val timestampMs: Long = System.currentTimeMillis(),
+  val projectId: String? = null,
+  val formatBadge: String? = null,
+  val savedLocationLabel: String = "DCIM/VHS Recordings",
+)
+

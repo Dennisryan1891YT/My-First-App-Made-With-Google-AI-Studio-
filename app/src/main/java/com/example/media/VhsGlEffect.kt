@@ -185,9 +185,10 @@ class VhsGlShaderProgram(
         val start = params.generationLoss.startMs
         val end = start + params.generationLoss.durationMs
         if (timeMs in start..end) {
-          val fadeIn = ((timeMs - start).toFloat() / 350f).coerceIn(0f, 1f)
-          val fadeOut = ((end - timeMs).toFloat() / 350f).coerceIn(0f, 1f)
-          (fadeIn * fadeOut * params.generationLoss.intensity).coerceIn(0f, 1f)
+          val fadeIn = ((timeMs - start).toFloat() / 150f).coerceIn(0f, 1f)
+          val fadeOut = ((end - timeMs).toFloat() / 150f).coerceIn(0f, 1f)
+          val edge = if (params.generationLoss.durationMs <= 400L) 1f else maxOf(0.25f, fadeIn * fadeOut)
+          (edge * params.generationLoss.intensity).coerceIn(0f, 1f)
         } else 0f
       } else 0f
 
@@ -539,6 +540,19 @@ class VhsGlShaderProgram(
         if (uv.y < 0.035) {
           float edgeNoise = hash12(vec2(uv.x * 160.0, floor(tMod * 60.0)));
           col = mix(col, vec3(edgeNoise), 0.45 * (uTrackingNoise + 0.3));
+        }
+
+        // Generation Loss analog dropout white streaks matching preview monitor
+        if (uGenLoss > 0.05) {
+          float bandRow = floor(uv.y * 90.0);
+          float bandChance = hash12(vec2(bandRow, floor(tMod * 20.0) * 3.7));
+          if (bandChance > (0.985 - 0.055 * uGenLoss)) {
+            float segStart = hash12(vec2(bandRow * 1.9, floor(tMod * 18.0)));
+            float segLen = 0.25 + 0.45 * hash12(vec2(bandRow, floor(tMod * 12.0) + 5.0));
+            if (uv.x > segStart && uv.x < segStart + segLen) {
+              col = mix(col, vec3(0.95, 0.96, 1.0), 0.72 * uGenLoss);
+            }
+          }
         }
 
         // Analog snow static for Intro, photo cuts, and Generation Loss

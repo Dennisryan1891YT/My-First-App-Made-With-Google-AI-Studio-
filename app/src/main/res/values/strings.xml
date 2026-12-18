@@ -5,6 +5,8 @@
     <string name="shelf_subtitle">ANALOG TAPE DECK &amp; SLIDESHOW LAB</string>
     <string name="templates_header">CREATE NEW CASSETTE</string>
     <string name="saved_cassettes_header">MY CASSETTE SHELF</string>
+    <string name="processed_tapes_header">PROCESSED VHS TAPES</string>
+    <string name="processed_tapes_empty">No processed VHS tapes yet. Open a project and tap Process to render an MP4 into DCIM/VHS Recordings.</string>
     <string name="empty_shelf_title">No Tapes on Your Shelf Yet</string>
     <string name="empty_shelf_hint">Pick a VHS format template above or record directly from your camera to cut your first tape.</string>
     <string name="process_button">Process</string>
@@ -19,5 +21,8 @@
     <string name="cd_flip_camera">Switch front or rear camera</string>
     <string name="cd_delete_project">Delete cassette project</string>
     <string name="cd_edit_project_name">Edit project name</string>
+    <string name="cd_play_processed_tape">Play processed VHS tape</string>
+    <string name="cd_share_processed_tape">Share processed VHS tape</string>
+    <string name="cd_refresh_processed_tapes">Refresh processed VHS tapes</string>
     <string name="export_folder_name">VHS Recordings</string>
 </resources>

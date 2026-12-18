@@ -142,6 +142,7 @@ fun CrtPreviewMonitor(
   suspendPlayers: Boolean = false,
   selectedTextId: String? = null,
   selectedStickerId: String? = null,
+  showGenLossPreview: Boolean = false,
   onSelectText: (String?) -> Unit = {},
   onSelectSticker: (String?) -> Unit = {},
   onUpdateTextOverlay: (TextOverlayItem) -> Unit = {},
@@ -150,6 +151,7 @@ fun CrtPreviewMonitor(
   onUpdateSticker: (VhsStickerItem) -> Unit = {},
   onEditStickerRequested: (VhsStickerItem) -> Unit = {},
   onRemoveSticker: (String) -> Unit = {},
+  onToggleGenLossPreview: () -> Unit = {},
   onJumpToGenLoss: () -> Unit = {},
 ) {
   val context = LocalContext.current
@@ -363,13 +365,14 @@ fun CrtPreviewMonitor(
   val horizontalShiftFraction = (driftNorm * 0.025f + jitterNorm * 0.018f)
 
   val genLossFactor =
-    if (project.generationLoss.enabled && project.generationLoss.durationMs > 0L) {
+    if (showGenLossPreview && project.generationLoss.enabled && project.generationLoss.durationMs > 0L) {
       val start = project.generationLoss.startMs
       val end = start + project.generationLoss.durationMs
       if (playheadMs in start..end) {
-        val fIn = ((playheadMs - start) / 250f).coerceIn(0f, 1f)
-        val fOut = ((end - playheadMs) / 250f).coerceIn(0f, 1f)
-        (fIn * fOut * project.generationLoss.intensity).coerceIn(0f, 1f)
+        val fIn = ((playheadMs - start) / 150f).coerceIn(0f, 1f)
+        val fOut = ((end - playheadMs) / 150f).coerceIn(0f, 1f)
+        val edge = if (project.generationLoss.durationMs <= 400L) 1f else maxOf(0.25f, fIn * fOut)
+        (edge * project.generationLoss.intensity).coerceIn(0f, 1f)
       } else 0f
     } else 0f
 
@@ -978,15 +981,20 @@ fun CrtPreviewMonitor(
             }
           }
 
-          // Live Generation Loss Active Badge OR Armed Jump Pill
-          if (genLossFactor > 0.05f) {
+          // Live Generation Loss Preview Pill (toggleable so raw video stays clean before processing)
+          if (showGenLossPreview && genLossFactor > 0.05f) {
             Surface(
               color = VhsCrimson.copy(alpha = 0.88f),
-              shape = RoundedCornerShape(6.dp),
-              modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp),
+              shape = RoundedCornerShape(8.dp),
+              modifier =
+                Modifier.align(Alignment.BottomEnd)
+                  .padding(8.dp)
+                  .minimumInteractiveComponentSize()
+                  .clickable(onClick = onToggleGenLossPreview)
+                  .testTag("toggle_gen_loss_preview_pill"),
             ) {
               Text(
-                text = "GEN LOSS ${(genLossFactor * 100).toInt()}%",
+                text = "GL PREVIEW ${(genLossFactor * 100).toInt()}% • Hide",
                 fontFamily = ShareTechMonoFamily,
                 style = MaterialTheme.typography.labelSmall,
                 color = TapeLabelCream,
@@ -1006,7 +1014,9 @@ fun CrtPreviewMonitor(
                   .testTag("jump_gen_loss_button"),
             ) {
               Text(
-                text = "GL @ ${String.format("%.1fs", project.generationLoss.startMs / 1000f)} • View",
+                text =
+                  if (showGenLossPreview) "GL @ ${String.format("%.1fs", project.generationLoss.startMs / 1000f)} • View"
+                  else "GL @ ${String.format("%.1fs", project.generationLoss.startMs / 1000f)} • Preview",
                 fontFamily = ShareTechMonoFamily,
                 style = MaterialTheme.typography.labelSmall,
                 color = VhsCrimson,

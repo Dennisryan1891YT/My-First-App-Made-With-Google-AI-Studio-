@@ -2,13 +2,16 @@ package com.example
 
 import com.example.data.toDomain
 import com.example.data.toEntity
+import com.example.media.MediaStorageHelper
 import com.example.media.VhsAudioSynthesizer
 import com.example.model.FontSourceType
 import com.example.model.GenerationLossConfig
 import com.example.model.MediaClipType
+import com.example.model.ProcessedTapeEntry
 import com.example.model.TapeProject
 import com.example.model.TextOverlayItem
 import com.example.model.TimelineClip
+import com.example.ui.formatProcessedTime
 import com.example.model.VhsAspectRatio
 import com.example.model.VhsEffectLayer
 import com.example.model.VhsEffectType
@@ -151,5 +154,61 @@ class VhsFormatAndProjectTest {
     } finally {
       temp.delete()
     }
+  }
+
+  @Test
+  fun mergeProcessedTapes_deduplicatesAndEnrichesProjects() {
+    val proj1 =
+      TapeProject(
+        id = "p1",
+        name = "Birthday 1998",
+        formatPreset = VhsFormatPreset.S_VHS,
+        updatedAtMs = 5000L,
+        lastExportedUri = "content://media/external/video/media/101",
+      )
+    val proj2 =
+      TapeProject(
+        id = "p2",
+        name = "Road Trip",
+        formatPreset = VhsFormatPreset.CUSTOM_VHS,
+        exportResolution = VhsResolution.R_720P,
+        aspectRatio = VhsAspectRatio.RATIO_16_9,
+        updatedAtMs = 9000L,
+        lastExportedUri = "content://media/external/video/media/202",
+      )
+    val mediaStoreEntries =
+      listOf(
+        ProcessedTapeEntry(
+          uriString = "content://media/external/video/media/101",
+          title = "Birthday 1998",
+          fileName = "Birthday 1998.mp4",
+          durationMs = 12_000L,
+          width = 640,
+          height = 480,
+          timestampMs = 4000L,
+        ),
+        ProcessedTapeEntry(
+          uriString = "content://media/external/video/media/303",
+          title = "Old Export",
+          fileName = "Old Export.mp4",
+          durationMs = 8_000L,
+          width = 1280,
+          height = 720,
+          timestampMs = 2000L,
+        ),
+      )
+
+    val merged = MediaStorageHelper.mergeProcessedTapes(mediaStoreEntries, listOf(proj1, proj2))
+    assertEquals(3, merged.size)
+    // Newest first (proj2 at 9000ms)
+    assertEquals("p2", merged[0].projectId)
+    assertEquals(1280, merged[0].width)
+    assertEquals(720, merged[0].height)
+    // proj1 merged into MediaStore row without duplicate
+    assertEquals("p1", merged[1].projectId)
+    assertEquals(VhsFormatPreset.S_VHS.badge, merged[1].formatBadge)
+    // Unlinked DCIM video kept
+    assertEquals("Old Export", merged[2].title)
+    assertEquals("02:05", formatProcessedTime(125_000L))
   }
 }

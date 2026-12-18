@@ -1,6 +1,7 @@
 package com.example.data
 
 import com.example.model.TapeProject
+import com.example.model.VhsAspectRatio
 import com.example.model.VhsFormatPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -35,6 +36,8 @@ class TapeProjectRepository(private val dao: TapeProjectDao) {
         exportResolution = preset.defaultResolution,
         exportFps = preset.defaultFps,
         deinterlaceForYouTube = false,
+        aspectRatio =
+          if (preset.isWidescreen) VhsAspectRatio.RATIO_16_9 else VhsAspectRatio.RATIO_4_3,
       )
     dao.upsertProject(project.toEntity())
     return project

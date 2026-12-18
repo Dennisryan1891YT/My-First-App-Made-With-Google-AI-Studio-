@@ -6,7 +6,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -136,6 +140,227 @@ object MediaStorageHelper {
     file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     bmp.recycle()
     return Uri.fromFile(file)
+  }
+
+  /**
+   * Generates a lightweight black H.264 MP4 clip (with optional silent AAC audio) so video-containing
+   * sequences stay purely surface-decoded (INPUT_TYPE_SURFACE) with matching track layouts across
+   * the intro and main video clips.
+   */
+  fun createBlankVideoClip(
+    context: Context,
+    width: Int,
+    height: Int,
+    durationMs: Long,
+    includeSilentAudio: Boolean = false,
+  ): File? {
+    val safeW = ((width.coerceIn(320, 640)) / 16) * 16
+    val safeH = ((height.coerceIn(240, 480)) / 16) * 16
+    val tag = if (includeSilentAudio) "av" else "v"
+    val outFile = File(context.cacheDir, "vhs_intro_v2_${tag}_${safeW}x${safeH}_${durationMs}.mp4")
+    if (outFile.exists() && outFile.length() > 1024L) return outFile
+
+    var videoCodec: MediaCodec? = null
+    var audioCodec: MediaCodec? = null
+    var muxer: MediaMuxer? = null
+    var inputSurface: android.view.Surface? = null
+    var muxerStarted = false
+
+    return try {
+      val videoPackets = mutableListOf<Pair<ByteArray, MediaCodec.BufferInfo>>()
+      val audioPackets = mutableListOf<Pair<ByteArray, MediaCodec.BufferInfo>>()
+
+      val vFormat =
+        MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, safeW, safeH).apply {
+          setInteger(
+            MediaFormat.KEY_COLOR_FORMAT,
+            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+          )
+          setInteger(MediaFormat.KEY_BIT_RATE, 400_000)
+          setInteger(MediaFormat.KEY_FRAME_RATE, 15)
+          setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        }
+      videoCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+      videoCodec.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+      inputSurface = videoCodec.createInputSurface()
+      videoCodec.start()
+
+      val bufferInfo = MediaCodec.BufferInfo()
+      var videoOutFormat: MediaFormat? = null
+      var audioOutFormat: MediaFormat? = null
+      var lastVideoPtsUs = -1L
+
+      val fps = 15
+      val clampedDurationMs = durationMs.coerceIn(500L, 6000L)
+      val frameCount = ((clampedDurationMs * fps) / 1000L).toInt().coerceAtLeast(8)
+      val frameStepUs = 1_000_000L / fps
+
+      for (i in 0 until frameCount) {
+        val canvas = inputSurface.lockCanvas(null)
+        try {
+          canvas.drawColor(Color.BLACK)
+        } finally {
+          inputSurface.unlockCanvasAndPost(canvas)
+        }
+        while (true) {
+          val idx = videoCodec.dequeueOutputBuffer(bufferInfo, 0L)
+          if (idx == MediaCodec.INFO_TRY_AGAIN_LATER) break
+          if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+            videoOutFormat = videoCodec.outputFormat
+          } else if (idx >= 0) {
+            val data = videoCodec.getOutputBuffer(idx)
+            if (data != null && bufferInfo.size > 0 &&
+              (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+            ) {
+              val bytes = ByteArray(bufferInfo.size)
+              data.position(bufferInfo.offset)
+              data.get(bytes)
+              val copyInfo = MediaCodec.BufferInfo()
+              val pts = if (lastVideoPtsUs < 0L) 0L else lastVideoPtsUs + frameStepUs
+              lastVideoPtsUs = pts
+              copyInfo.set(0, bytes.size, pts, bufferInfo.flags)
+              videoPackets.add(Pair(bytes, copyInfo))
+            }
+            videoCodec.releaseOutputBuffer(idx, false)
+          }
+        }
+      }
+
+      videoCodec.signalEndOfInputStream()
+      var vSpin = 0
+      while (vSpin < 40) {
+        val idx = videoCodec.dequeueOutputBuffer(bufferInfo, 10_000L)
+        if (idx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+          vSpin++
+        } else if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+          videoOutFormat = videoCodec.outputFormat
+        } else if (idx >= 0) {
+          val data = videoCodec.getOutputBuffer(idx)
+          if (data != null && bufferInfo.size > 0 &&
+            (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+          ) {
+            val bytes = ByteArray(bufferInfo.size)
+            data.position(bufferInfo.offset)
+            data.get(bytes)
+            val copyInfo = MediaCodec.BufferInfo()
+            val pts = if (lastVideoPtsUs < 0L) 0L else lastVideoPtsUs + frameStepUs
+            lastVideoPtsUs = pts
+            copyInfo.set(0, bytes.size, pts, bufferInfo.flags)
+            videoPackets.add(Pair(bytes, copyInfo))
+          }
+          val eos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+          videoCodec.releaseOutputBuffer(idx, false)
+          if (eos) break
+        }
+      }
+
+      if (includeSilentAudio) {
+        val sampleRate = 44100
+        val aFormat =
+          MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1).apply {
+            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            setInteger(MediaFormat.KEY_BIT_RATE, 64_000)
+          }
+        audioCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        audioCodec.configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        audioCodec.start()
+
+        val totalSamples = ((clampedDurationMs / 1000.0) * sampleRate).toLong()
+        var samplesFed = 0L
+        var inputDone = false
+        var aSpin = 0
+        val aInfo = MediaCodec.BufferInfo()
+        var lastAudioPtsUs = -1L
+
+        while (aSpin < 40) {
+          if (!inputDone) {
+            val inIdx = audioCodec.dequeueInputBuffer(5_000L)
+            if (inIdx >= 0) {
+              val inBuf = audioCodec.getInputBuffer(inIdx)
+              if (samplesFed >= totalSamples) {
+                audioCodec.queueInputBuffer(
+                  inIdx,
+                  0,
+                  0,
+                  (samplesFed * 1_000_000L) / sampleRate,
+                  MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                )
+                inputDone = true
+              } else if (inBuf != null) {
+                val maxBytes = inBuf.capacity().coerceAtMost(4096)
+                val samplesToFeed = minOf((maxBytes / 2).toLong(), totalSamples - samplesFed).toInt()
+                val byteCount = samplesToFeed * 2
+                inBuf.clear()
+                inBuf.put(ByteArray(byteCount))
+                val pts = (samplesFed * 1_000_000L) / sampleRate
+                audioCodec.queueInputBuffer(inIdx, 0, byteCount, pts, 0)
+                samplesFed += samplesToFeed
+              }
+            }
+          }
+
+          val outIdx = audioCodec.dequeueOutputBuffer(aInfo, 5_000L)
+          if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+            if (inputDone) aSpin++
+          } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+            audioOutFormat = audioCodec.outputFormat
+          } else if (outIdx >= 0) {
+            val data = audioCodec.getOutputBuffer(outIdx)
+            if (data != null && aInfo.size > 0 &&
+              (aInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+            ) {
+              val bytes = ByteArray(aInfo.size)
+              data.position(aInfo.offset)
+              data.get(bytes)
+              val copyInfo = MediaCodec.BufferInfo()
+              val pts = maxOf(aInfo.presentationTimeUs, lastAudioPtsUs + 1_000L)
+              lastAudioPtsUs = pts
+              copyInfo.set(0, bytes.size, pts, aInfo.flags)
+              audioPackets.add(Pair(bytes, copyInfo))
+            }
+            val eos = (aInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+            audioCodec.releaseOutputBuffer(outIdx, false)
+            if (eos) break
+          }
+        }
+      }
+
+      if (videoOutFormat == null || videoPackets.isEmpty()) return null
+      muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+      val vTrack = muxer.addTrack(videoOutFormat)
+      val aTrack =
+        if (includeSilentAudio && audioOutFormat != null && audioPackets.isNotEmpty()) {
+          muxer.addTrack(audioOutFormat)
+        } else {
+          -1
+        }
+      muxer.start()
+      muxerStarted = true
+
+      videoPackets.forEach { (bytes, info) ->
+        muxer.writeSampleData(vTrack, java.nio.ByteBuffer.wrap(bytes), info)
+      }
+      if (aTrack >= 0) {
+        audioPackets.forEach { (bytes, info) ->
+          muxer.writeSampleData(aTrack, java.nio.ByteBuffer.wrap(bytes), info)
+        }
+      }
+
+      muxer.stop()
+      muxerStarted = false
+      if (outFile.exists() && outFile.length() > 1024L) outFile else null
+    } catch (_: Throwable) {
+      runCatching { outFile.delete() }
+      null
+    } finally {
+      runCatching { videoCodec?.stop() }
+      runCatching { videoCodec?.release() }
+      runCatching { audioCodec?.stop() }
+      runCatching { audioCodec?.release() }
+      runCatching { inputSurface?.release() }
+      runCatching { if (muxerStarted) muxer?.stop() }
+      runCatching { muxer?.release() }
+    }
   }
 
   suspend fun saveMp4ToDcimVhsRecordings(

@@ -19,6 +19,7 @@ import com.example.model.MediaClipType
 import com.example.model.TapeProject
 import com.example.model.TextOverlayItem
 import com.example.model.TimelineClip
+import com.example.model.VhsAspectRatio
 import com.example.model.VhsEffectLayer
 import com.example.model.VhsFormatPreset
 import com.example.model.VhsResolution
@@ -65,6 +66,9 @@ class VhsStudioViewModel(application: Application) : AndroidViewModel(applicatio
   private val _playheadMs = MutableStateFlow(0L)
   val playheadMs: StateFlow<Long> = _playheadMs.asStateFlow()
 
+  private val _seekNonce = MutableStateFlow(0)
+  val seekNonce: StateFlow<Int> = _seekNonce.asStateFlow()
+
   private val _defaultPhotoDurationMs = MutableStateFlow(3500L)
   val defaultPhotoDurationMs: StateFlow<Long> = _defaultPhotoDurationMs.asStateFlow()
 
@@ -76,6 +80,7 @@ class VhsStudioViewModel(application: Application) : AndroidViewModel(applicatio
     onCreated: (String) -> Unit,
   ) {
     viewModelScope.launch {
+      exportManager.cancelExport()
       val created = repository.createProject(preset, customName)
       _activeProject.value = created
       _playheadMs.value = 0L
@@ -86,6 +91,9 @@ class VhsStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
   fun openProject(projectId: String) {
     viewModelScope.launch {
+      if (_activeProject.value?.id != projectId) {
+        exportManager.cancelExport()
+      }
       val loaded = repository.getProject(projectId)
       _activeProject.value = loaded
       _playheadMs.value = 0L
@@ -314,7 +322,22 @@ class VhsStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun updateGenerationLoss(config: GenerationLossConfig) {
-    updateProject { it.copy(generationLoss = config) }
+    val previous = _activeProject.value?.generationLoss
+    val total = _activeProject.value?.totalDurationMs() ?: 4000L
+    val clampedConfig =
+      if (config.enabled && config.startMs >= total) {
+        config.copy(startMs = (total * 0.25f).toLong().coerceAtLeast(0L))
+      } else {
+        config
+      }
+    updateProject { it.copy(generationLoss = clampedConfig) }
+    // When newly enabled while playhead is outside the GL window, jump playhead inside so user sees it live
+    if (previous != null && !previous.enabled && clampedConfig.enabled) {
+      val end = clampedConfig.startMs + clampedConfig.durationMs
+      if (_playheadMs.value !in clampedConfig.startMs..end) {
+        seekTo(clampedConfig.startMs + (clampedConfig.durationMs / 4L).coerceAtMost(600L))
+      }
+    }
   }
 
   fun updateExportSettings(
@@ -332,6 +355,20 @@ class VhsStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
   }
 
+  fun updateAspectRatio(
+    aspectRatio: VhsAspectRatio,
+    customWidth: Float = _activeProject.value?.customAspectWidth ?: 16f,
+    customHeight: Float = _activeProject.value?.customAspectHeight ?: 9f,
+  ) {
+    updateProject { project ->
+      project.copy(
+        aspectRatio = aspectRatio,
+        customAspectWidth = customWidth.coerceIn(1f, 100f),
+        customAspectHeight = customHeight.coerceIn(1f, 100f),
+      )
+    }
+  }
+
   fun togglePlayPause() {
     val project = _activeProject.value ?: return
     val nextPlaying = !_isPlaying.value
@@ -339,6 +376,7 @@ class VhsStudioViewModel(application: Application) : AndroidViewModel(applicatio
     if (nextPlaying) {
       if (_playheadMs.value >= project.totalDurationMs()) {
         _playheadMs.value = 0L
+        _seekNonce.value += 1
       }
       if (_playheadMs.value < 400L && project.tapeIntroEnabled && project.tapeIntroFadeSec > 0f) {
         previewStaticPlayer.startIntroStaticPreview(
@@ -354,8 +392,18 @@ class VhsStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun seekTo(ms: Long) {
-    val total = _activeProject.value?.totalDurationMs() ?: 4000L
-    _playheadMs.value = ms.coerceIn(0L, total)
+    val project = _activeProject.value
+    val total = project?.totalDurationMs() ?: 4000L
+    val clamped = ms.coerceIn(0L, total)
+    _playheadMs.value = clamped
+    _seekNonce.value += 1
+    val introMs =
+      if (project != null && project.tapeIntroEnabled && project.tapeIntroFadeSec > 0.05f) {
+        (project.tapeIntroFadeSec * 1000L).toLong()
+      } else 0L
+    if (clamped >= introMs || !_isPlaying.value) {
+      previewStaticPlayer.stop()
+    }
   }
 
   fun pausePreview() {

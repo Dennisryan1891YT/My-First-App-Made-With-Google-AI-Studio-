@@ -33,6 +33,8 @@ class VhsAudioProcessor(
   private val generationLoss: GenerationLossConfig,
 ) : BaseAudioProcessor() {
 
+  @Volatile var startTimeOffsetMs: Long = 0L
+
   private var sampleIndex: Long = 0L
   private var lowPassStateL: Float = 0f
   private var lowPassStateR: Float = 0f
@@ -62,7 +64,7 @@ class VhsAudioProcessor(
     val sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
 
     while (inputBuffer.remaining() >= 2 * channels) {
-      val timeSec = sampleIndex.toFloat() / sampleRate.toFloat()
+      val timeSec = (startTimeOffsetMs / 1000f) + (sampleIndex.toFloat() / sampleRate.toFloat())
       val timeMs = (timeSec * 1000f).toLong()
 
       val genLossFactor =

@@ -1,7 +1,6 @@
 package com.example.media
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import androidx.media3.common.util.GlProgram
@@ -72,19 +71,25 @@ class VhsGlEffect(private val params: VhsEffectParams) : GlEffect {
 class VhsGlShaderProgram(
   private val appContext: Context,
   private val params: VhsEffectParams,
-) : BaseGlShaderProgram(/* useHighPrecisionColorComponents= */ false, /* texturePoolCapacity= */ 1) {
+) : BaseGlShaderProgram(/* useHighPrecisionColorComponents= */ false, /* texturePoolCapacity= */ 2) {
 
   private var glProgram: GlProgram? = null
   private var copyProgram: GlProgram? = null
   private var overlayTexId: Int = 0
   private var frozenTexId: Int = 0
   private var frozenFboId: Int = 0
+  private var frozenW: Int = 0
+  private var frozenH: Int = 0
   private var hasFrozenFrame: Boolean = false
   private var lastOverlayKey: String = "__init__"
   private var hasActiveOverlay: Boolean = false
   private var width: Int = 640
   private var height: Int = 480
   private var frameCounter: Int = 0
+
+  private val needsAcidBuffer = params.effects.any { it.type == VhsEffectType.ACID }
+  private val hasAnyOverlayConfigured =
+    params.textOverlays.any { it.text.isNotBlank() } || params.stickers.isNotEmpty()
 
   override fun configure(inputWidth: Int, inputHeight: Int): Size {
     width = inputWidth.coerceAtLeast(2)
@@ -101,7 +106,7 @@ class VhsGlShaderProgram(
         }
     }
 
-    if (copyProgram == null) {
+    if (needsAcidBuffer && copyProgram == null) {
       copyProgram =
         GlProgram(VERTEX_SHADER, COPY_FRAGMENT_SHADER).apply {
           setBufferAttribute(
@@ -115,7 +120,19 @@ class VhsGlShaderProgram(
     if (overlayTexId == 0) {
       overlayTexId = createTexture2D(2, 2)
     }
-    if (frozenTexId == 0) {
+
+    if (needsAcidBuffer && (frozenTexId == 0 || frozenW != width || frozenH != height)) {
+      if (frozenTexId != 0) {
+        GLES20.glDeleteTextures(1, intArrayOf(frozenTexId), 0)
+        frozenTexId = 0
+      }
+      if (frozenFboId != 0) {
+        GLES20.glDeleteFramebuffers(1, intArrayOf(frozenFboId), 0)
+        frozenFboId = 0
+      }
+      frozenW = width
+      frozenH = height
+      hasFrozenFrame = false
       frozenTexId = createTexture2D(width, height)
       val fbos = IntArray(1)
       GLES20.glGenFramebuffers(1, fbos, 0)
@@ -140,16 +157,17 @@ class VhsGlShaderProgram(
     val timeSec = (presentationTimeUs / 1_000_000.0).toFloat()
     val timeMs = presentationTimeUs / 1000L
 
-    updateOverlayTextureIfNeeded(timeMs)
+    if (hasAnyOverlayConfigured) {
+      updateOverlayTextureIfNeeded(timeMs)
+    }
 
     val fxChromatic = activeEffectIntensity(VhsEffectType.CHROMATIC, timeMs)
     val fxGraystyle = activeEffectIntensity(VhsEffectType.GRAYSTYLE, timeMs)
     val fxScanlines = activeEffectIntensity(VhsEffectType.SCANLINES, timeMs)
-    val fxAcid = activeEffectIntensity(VhsEffectType.ACID, timeMs)
+    val fxAcid = if (needsAcidBuffer) activeEffectIntensity(VhsEffectType.ACID, timeMs) else 0f
     val fxCctv = activeEffectIntensity(VhsEffectType.CCTV, timeMs)
     val fxFisheye = activeEffectIntensity(VhsEffectType.FISHEYE, timeMs)
 
-    // Capture frozen background frame when Acid effect activates
     if (fxAcid > 0.01f) {
       if (!hasFrozenFrame && frozenFboId != 0) {
         captureFrozenFrame(inputTexId)
@@ -182,10 +200,12 @@ class VhsGlShaderProgram(
         } else 0f
       } else 0f
 
+    val frozenSamplerId = if (frozenTexId != 0) frozenTexId else overlayTexId
+
     program.use()
     program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
     program.setSamplerTexIdUniform("uOverlaySampler", overlayTexId, 1)
-    program.setSamplerTexIdUniform("uFrozenSampler", frozenTexId, 2)
+    program.setSamplerTexIdUniform("uFrozenSampler", frozenSamplerId, 2)
     program.setFloatUniform("uTime", timeSec)
     program.setFloatUniform("uWidth", width.toFloat())
     program.setFloatUniform("uHeight", height.toFloat())
@@ -232,8 +252,10 @@ class VhsGlShaderProgram(
   }
 
   private fun updateOverlayTextureIfNeeded(timeMs: Long) {
-    val activeTexts = params.textOverlays.filter { timeMs in it.startMs..it.endMs && it.text.isNotBlank() }
-    val activeStickers = params.stickers.filter { timeMs in it.startMs..(it.startMs + it.durationMs) }
+    val activeTexts =
+      params.textOverlays.filter { timeMs in it.startMs..it.endMs && it.text.isNotBlank() }
+    val activeStickers =
+      params.stickers.filter { timeMs in it.startMs..(it.startMs + it.durationMs) }
     val key =
       activeTexts.joinToString("|") { it.id } + "::" + activeStickers.joinToString("|") { it.id }
     if (key == lastOverlayKey) return
@@ -244,15 +266,22 @@ class VhsGlShaderProgram(
       return
     }
     hasActiveOverlay = true
+
+    // Cap overlay bitmap to <= 960px on long side to prevent large ARGB_8888 RAM spikes on 4GB devices
+    val scale = minOf(960f / width.coerceAtLeast(1), 960f / height.coerceAtLeast(1), 1f)
+    val overlayW = ((width * scale).toInt()).coerceAtLeast(64)
+    val overlayH = ((height * scale).toInt()).coerceAtLeast(64)
+
     val bmp =
       VhsStickerRenderer.renderCombinedOverlayBitmap(
         context = appContext,
         textOverlays = activeTexts,
         stickers = activeStickers,
-        width = width,
-        height = height,
+        width = overlayW,
+        height = overlayH,
         currentTimeMs = timeMs,
       )
+    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
     GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexId)
     GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
     bmp.recycle()
@@ -275,6 +304,7 @@ class VhsGlShaderProgram(
     val textures = IntArray(1)
     GLES20.glGenTextures(1, textures, 0)
     val tex = textures[0]
+    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
     GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
@@ -317,6 +347,11 @@ class VhsGlShaderProgram(
   companion object {
     private const val VERTEX_SHADER =
       """
+      #ifdef GL_FRAGMENT_PRECISION_HIGH
+      precision highp float;
+      #else
+      precision mediump float;
+      #endif
       attribute vec4 aFramePosition;
       varying vec2 vTexSamplingCoord;
       void main() {
@@ -327,7 +362,11 @@ class VhsGlShaderProgram(
 
     private const val COPY_FRAGMENT_SHADER =
       """
+      #ifdef GL_FRAGMENT_PRECISION_HIGH
+      precision highp float;
+      #else
       precision mediump float;
+      #endif
       uniform sampler2D uTexSampler;
       varying vec2 vTexSamplingCoord;
       void main() {
@@ -337,7 +376,11 @@ class VhsGlShaderProgram(
 
     private const val FRAGMENT_SHADER =
       """
+      #ifdef GL_FRAGMENT_PRECISION_HIGH
+      precision highp float;
+      #else
       precision mediump float;
+      #endif
       uniform sampler2D uTexSampler;
       uniform sampler2D uOverlaySampler;
       uniform sampler2D uFrozenSampler;
@@ -371,19 +414,9 @@ class VhsGlShaderProgram(
         return fract((p3.x + p3.y) * p3.z);
       }
 
-      vec3 sampleComposite(vec2 uv) {
-        vec2 safeUv = clamp(uv, vec2(0.001), vec2(0.999));
-        vec4 vid = texture2D(uTexSampler, safeUv);
-        if (uHasOverlay > 0.5) {
-          vec2 ovUv = vec2(safeUv.x, 1.0 - safeUv.y);
-          vec4 ov = texture2D(uOverlaySampler, ovUv);
-          return mix(vid.rgb, ov.rgb, ov.a);
-        }
-        return vid.rgb;
-      }
-
       void main() {
         vec2 uv = vTexSamplingCoord;
+        float tMod = mod(uTime, 600.0);
 
         // Fisheye circular lens distortion with edge chromatic boost
         float fisheyeOutside = 0.0;
@@ -410,17 +443,17 @@ class VhsGlShaderProgram(
 
         // Left-to-right tape drift + analog head jitter (boosted by Scanlines effect)
         float motionAmp = uHorizMotion + uFxScanlines * 0.85;
-        float slowDrift = sin(uTime * 2.1 + uv.y * 3.0) * 0.014 * motionAmp;
-        float lineJitter = (hash12(vec2(floor(uv.y * 160.0), floor(uTime * 24.0))) - 0.5)
-                           * 0.012 * (uHorizMotion + uGenLoss * 0.7);
-        float trackingBand = smoothstep(0.12, 0.0, abs(fract(uv.y - uTime * 0.35) - 0.15));
-        float trackingShift = trackingBand * sin(uv.y * 90.0 + uTime * 25.0)
-                              * 0.022 * (uTrackingNoise + uGenLoss * 0.8);
+        float slowDrift = sin(tMod * 2.1 + uv.y * 3.0) * 0.014 * motionAmp;
+        float lineJitter = (hash12(vec2(floor(uv.y * 120.0), floor(tMod * 24.0))) - 0.5)
+                           * 0.011 * (uHorizMotion + uGenLoss * 0.7);
+        float trackingBand = smoothstep(0.12, 0.0, abs(fract(uv.y - tMod * 0.35) - 0.15));
+        float trackingShift = trackingBand * sin(uv.y * 90.0 + tMod * 25.0)
+                              * 0.020 * (uTrackingNoise + uGenLoss * 0.8);
 
-        // Interlaced line field micro-shift when interlaced mode is active
-        float fieldLine = mod(floor(uv.y * uHeight), 2.0);
+        // Interlaced field modulation (encoder-safe micro shift + field luminance cadence)
+        float fieldLine = mod(floor(uv.y * min(uHeight, 576.0)), 2.0);
         float parityMatch = 1.0 - step(0.5, abs(fieldLine - uFieldParity));
-        float interlaceOffset = uInterlaced * mix(-0.0016, 0.0016, parityMatch);
+        float interlaceOffset = uInterlaced * mix(-0.00055, 0.00055, parityMatch);
 
         float totalShiftX = slowDrift + lineJitter + trackingShift + interlaceOffset;
 
@@ -429,15 +462,38 @@ class VhsGlShaderProgram(
         float chromaBase = uChroma * 0.016 + uGenLoss * 0.010 + uFxChromatic * 0.028 + uFxFisheye * 0.008;
         float chromaOffset = chromaBase * motionCoupling;
 
-        vec2 uvR = vec2(uv.x + totalShiftX + chromaOffset, uv.y);
-        vec2 uvG = vec2(uv.x + totalShiftX, uv.y);
-        vec2 uvB = vec2(uv.x + totalShiftX - chromaOffset, uv.y);
+        vec2 uvR = clamp(vec2(uv.x + totalShiftX + chromaOffset, uv.y), vec2(0.001), vec2(0.999));
+        vec2 uvG = clamp(vec2(uv.x + totalShiftX, uv.y), vec2(0.001), vec2(0.999));
+        vec2 uvB = clamp(vec2(uv.x + totalShiftX - chromaOffset, uv.y), vec2(0.001), vec2(0.999));
 
-        float r = sampleComposite(uvR).r;
-        vec3 centerSample = sampleComposite(uvG);
+        float r = texture2D(uTexSampler, uvR).r;
+        vec3 centerSample = texture2D(uTexSampler, uvG).rgb;
         float g = centerSample.g;
-        float b = sampleComposite(uvB).b;
+        float b = texture2D(uTexSampler, uvB).b;
+
+        if (uHasOverlay > 0.5) {
+          vec2 ovUvR = vec2(uvR.x, 1.0 - uvR.y);
+          vec2 ovUvG = vec2(uvG.x, 1.0 - uvG.y);
+          vec2 ovUvB = vec2(uvB.x, 1.0 - uvB.y);
+          vec4 ovG = texture2D(uOverlaySampler, ovUvG);
+          vec4 ovR = texture2D(uOverlaySampler, ovUvR);
+          vec4 ovB = texture2D(uOverlaySampler, ovUvB);
+          r = mix(r, ovR.r, ovR.a);
+          g = mix(g, ovG.g, ovG.a);
+          b = mix(b, ovB.b, ovB.a);
+          centerSample = mix(centerSample, ovG.rgb, ovG.a);
+        }
+
         vec3 col = vec3(r, g, b);
+
+        // S-VHS vs VHS horizontal luminance detail / sharpness (only sample neighbors when active)
+        float sharpenAmt = (uSharpness - 0.35) * 1.1;
+        if (abs(sharpenAmt) > 0.03) {
+          float dx = 1.5 / max(uWidth, 320.0);
+          vec3 leftS = texture2D(uTexSampler, clamp(uvG - vec2(dx, 0.0), vec2(0.001), vec2(0.999))).rgb;
+          vec3 rightS = texture2D(uTexSampler, clamp(uvG + vec2(dx, 0.0), vec2(0.001), vec2(0.999))).rgb;
+          col += (centerSample - 0.5 * (leftS + rightS)) * sharpenAmt;
+        }
 
         // Chromatic Effect: strong Red & Blue edge glow across ends of frame
         if (uFxChromatic > 0.01) {
@@ -454,13 +510,6 @@ class VhsGlShaderProgram(
           col = mix(col, acidBlend, uFxAcid);
         }
 
-        // S-VHS vs VHS horizontal luminance detail / sharpness
-        float dx = 1.5 / max(uWidth, 320.0);
-        vec3 leftS = sampleComposite(uvG - vec2(dx, 0.0));
-        vec3 rightS = sampleComposite(uvG + vec2(dx, 0.0));
-        float sharpenAmt = (uSharpness - 0.35) * 1.1;
-        col += (centerSample - 0.5 * (leftS + rightS)) * sharpenAmt;
-
         // Subtle analog warmth & black-level lift
         col = clamp(col * vec3(1.02, 0.99, 0.96) + vec3(0.015), 0.0, 1.0);
 
@@ -472,14 +521,15 @@ class VhsGlShaderProgram(
           col = clamp((col - 0.5) * (1.0 + 0.35 * uFxCctv) + 0.5, 0.0, 1.0);
         }
 
-        // CRT scanlines
+        // CRT scanlines + interlaced field cadence
         float scanWave = 0.5 + 0.5 * sin(uv.y * min(uHeight, 540.0) * 3.14159);
-        float scanMask = 1.0 - (uScanlines * 0.36 * scanWave);
-        col *= scanMask;
+        float scanMask = 1.0 - (uScanlines * 0.34 * scanWave);
+        float fieldDim = 1.0 - (uInterlaced * parityMatch * 0.08);
+        col *= scanMask * fieldDim;
 
         // Scanlines Effect: sweeping black horizontal bar moving down the whole screen
         if (uFxScanlines > 0.01) {
-          float barPos = 1.0 - fract(uTime * 0.45);
+          float barPos = 1.0 - fract(tMod * 0.45);
           float distToBar = abs(uv.y - barPos);
           float barDark = 1.0 - smoothstep(0.0, 0.09, distToBar) * (0.92 * uFxScanlines);
           col *= barDark;
@@ -487,13 +537,13 @@ class VhsGlShaderProgram(
 
         // Head-switching noise at bottom edge of tape
         if (uv.y < 0.035) {
-          float edgeNoise = hash12(vec2(uv.x * 200.0, uTime * 60.0));
+          float edgeNoise = hash12(vec2(uv.x * 160.0, floor(tMod * 60.0)));
           col = mix(col, vec3(edgeNoise), 0.45 * (uTrackingNoise + 0.3));
         }
 
         // Analog snow static for Intro, photo cuts, and Generation Loss
-        float snow = hash12(vec2(floor(uv.x * 320.0), floor(uv.y * 240.0) + floor(uTime * 30.0) * 17.0));
-        float streak = step(0.92, hash12(vec2(floor(uv.y * 120.0), floor(uTime * 24.0)))) * 0.7;
+        float snow = hash12(vec2(floor(uv.x * 240.0), floor(uv.y * 180.0) + floor(tMod * 30.0) * 17.0));
+        float streak = step(0.92, hash12(vec2(floor(uv.y * 120.0), floor(tMod * 24.0)))) * 0.7;
         vec3 staticRgb = vec3(clamp(snow * 0.9 + streak * 0.3, 0.0, 1.0));
 
         float totalStatic = clamp(uIntroStatic + (uGenLoss * uGenStatic * 0.85) + trackingBand * uTrackingNoise * 0.45, 0.0, 1.0);

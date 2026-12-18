@@ -137,6 +137,21 @@ enum class VhsResolution(
 }
 
 @Serializable
+enum class VhsAspectRatio(
+  val label: String,
+  val ratio: Float,
+) {
+  RATIO_16_9("16:9", 16f / 9f),
+  RATIO_9_16("9:16", 9f / 16f),
+  RATIO_4_3("4:3", 4f / 3f),
+  RATIO_3_4("3:4", 3f / 4f),
+  RATIO_1_1("1:1", 1f),
+  RATIO_4_5("4:5", 4f / 5f),
+  RATIO_21_9("21:9", 21f / 9f),
+  CUSTOM("Custom", 16f / 9f),
+}
+
+@Serializable
 enum class MediaClipType {
   PHOTO,
   VIDEO,
@@ -170,6 +185,7 @@ data class TextOverlayItem(
   val yFraction: Float = 0.82f,
   val fontSizeSp: Float = 36f,
   val colorArgb: Int = 0xFFF3EFE6.toInt(),
+  val rotationDegrees: Float = 0f,
   val startMs: Long = 0L,
   val endMs: Long = 600_000L,
 )
@@ -229,6 +245,7 @@ data class VhsStickerItem(
   val xFraction: Float = 0.22f,
   val yFraction: Float = 0.20f,
   val scale: Float = 1.0f,
+  val rotationDegrees: Float = 0f,
   val intensity: Float = 0.90f,
   val startMs: Long = 0L,
   val durationMs: Long = 10_000L,
@@ -259,8 +276,49 @@ data class TapeProject(
   val exportResolution: VhsResolution = formatPreset.defaultResolution,
   val exportFps: Float = formatPreset.defaultFps,
   val deinterlaceForYouTube: Boolean = false,
+  val aspectRatio: VhsAspectRatio =
+    if (formatPreset.isWidescreen) VhsAspectRatio.RATIO_16_9 else VhsAspectRatio.RATIO_4_3,
+  val customAspectWidth: Float = 16f,
+  val customAspectHeight: Float = 9f,
   val lastExportedUri: String? = null,
 ) {
+  fun effectiveAspectRatio(): Float {
+    return if (aspectRatio == VhsAspectRatio.CUSTOM) {
+      val w = customAspectWidth.coerceIn(1f, 100f)
+      val h = customAspectHeight.coerceIn(1f, 100f)
+      (w / h).coerceIn(0.35f, 3.0f)
+    } else {
+      aspectRatio.ratio
+    }
+  }
+
+  fun aspectRatioLabel(): String {
+    return if (aspectRatio == VhsAspectRatio.CUSTOM) {
+      val w = formatRatioPart(customAspectWidth.coerceIn(1f, 100f))
+      val h = formatRatioPart(customAspectHeight.coerceIn(1f, 100f))
+      "$w:$h"
+    } else {
+      aspectRatio.label
+    }
+  }
+
+  fun outputDimensions(): Pair<Int, Int> {
+    val shortSide = exportResolution.height.coerceAtLeast(144)
+    val ratio = effectiveAspectRatio()
+    val rawW: Int
+    val rawH: Int
+    if (ratio >= 1f) {
+      rawH = shortSide
+      rawW = (shortSide * ratio).toInt()
+    } else {
+      rawW = shortSide
+      rawH = (shortSide / ratio).toInt()
+    }
+    val evenW = ((rawW / 2) * 2).coerceAtLeast(144)
+    val evenH = ((rawH / 2) * 2).coerceAtLeast(144)
+    return Pair(evenW, evenH)
+  }
+
   fun totalDurationMs(): Long {
     val clipsMs = clips.sumOf { it.durationMs.coerceAtLeast(500L) }
     val introMs = if (tapeIntroEnabled && tapeIntroFadeSec > 0f) (tapeIntroFadeSec * 1000L).toLong() else 0L
@@ -270,6 +328,12 @@ data class TapeProject(
   fun sanitizedFileName(): String {
     val cleaned = name.trim().replace(Regex("[^a-zA-Z0-9._ -]"), "_")
     return if (cleaned.isBlank()) "VHS_Recording" else cleaned
+  }
+
+  private fun formatRatioPart(v: Float): String {
+    val rounded = v.toInt()
+    return if (kotlin.math.abs(v - rounded) < 0.05f) rounded.toString()
+    else String.format("%.1f", v)
   }
 }
 

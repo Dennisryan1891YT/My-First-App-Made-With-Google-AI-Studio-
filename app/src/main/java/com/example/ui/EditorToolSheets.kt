@@ -31,8 +31,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -40,9 +42,10 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.SmartDisplay
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -79,6 +82,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -91,6 +95,7 @@ import com.example.model.GenerationLossConfig
 import com.example.model.MediaClipType
 import com.example.model.TapeProject
 import com.example.model.TextOverlayItem
+import com.example.model.VhsAspectRatio
 import com.example.model.VhsEffectLayer
 import com.example.model.VhsEffectType
 import com.example.model.VhsResolution
@@ -531,6 +536,7 @@ fun TextOverlaySheet(
   var fontSize by remember { mutableFloatStateOf(38f) }
   var posX by remember { mutableFloatStateOf(0.5f) }
   var posY by remember { mutableFloatStateOf(0.82f) }
+  var rotationDeg by remember { mutableFloatStateOf(0f) }
   var selectedColor by remember { mutableIntStateOf(0xFFF3EFE6.toInt()) }
 
   val fontPicker =
@@ -631,6 +637,7 @@ fun TextOverlaySheet(
       LabeledSlider("Text Size", "${fontSize.toInt()}sp", fontSize, 18f..72f) { fontSize = it }
       LabeledSlider("Horizontal Position", "${(posX * 100).toInt()}%", posX, 0.1f..0.9f) { posX = it }
       LabeledSlider("Vertical Position", "${(posY * 100).toInt()}%", posY, 0.1f..0.9f) { posY = it }
+      LabeledSlider("Rotation", "${rotationDeg.toInt()}°", rotationDeg, -180f..180f) { rotationDeg = it }
 
       Button(
         onClick = {
@@ -645,6 +652,7 @@ fun TextOverlaySheet(
                 yFraction = posY,
                 fontSizeSp = fontSize,
                 colorArgb = selectedColor,
+                rotationDegrees = rotationDeg,
               )
             )
           }
@@ -794,6 +802,7 @@ fun AnalogSignalSheet(
 fun GenerationLossSheet(
   project: TapeProject,
   onUpdateGenLoss: (GenerationLossConfig) -> Unit,
+  onPreviewGenLoss: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -888,6 +897,20 @@ fun GenerationLossSheet(
         onUpdateGenLoss(gl.copy(staticLevel = it))
       }
 
+      if (gl.enabled) {
+        Button(
+          onClick = {
+            onPreviewGenLoss()
+            onDismiss()
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = VhsCrimson, contentColor = TapeLabelCream),
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("preview_gen_loss_button"),
+        ) {
+          Text("Preview Generation Loss on Monitor", fontWeight = FontWeight.Bold)
+        }
+      }
+
       Spacer(modifier = Modifier.height(12.dp))
     }
   }
@@ -899,6 +922,8 @@ fun ProcessExportSheet(
   project: TapeProject,
   exportState: ExportState,
   onUpdateExportSettings: (VhsResolution, Float, Boolean) -> Unit,
+  onUpdateAspectRatio: (VhsAspectRatio, Float, Float) -> Unit,
+  onOpenAspectRatioSheet: () -> Unit,
   onStartExport: () -> Unit,
   onCancelExport: () -> Unit,
   onDismiss: () -> Unit,
@@ -906,6 +931,7 @@ fun ProcessExportSheet(
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val resolutions = project.formatPreset.supportedResolutions()
   val maxFps = project.formatPreset.maxFps
+  val (outW, outH) = project.outputDimensions()
 
   ModalBottomSheet(
     onDismissRequest = {
@@ -930,6 +956,58 @@ fun ProcessExportSheet(
         style = MaterialTheme.typography.labelSmall,
         color = PhosphorCyan,
       )
+      Text(
+        text = "Frame Size: ${outW}×${outH} px (${project.aspectRatioLabel()})",
+        fontFamily = ShareTechMonoFamily,
+        style = MaterialTheme.typography.labelSmall,
+        color = AnalogAmber,
+      )
+
+      // Aspect Ratio Selector
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text("Aspect Ratio", style = MaterialTheme.typography.titleMedium)
+        OutlinedButton(onClick = onOpenAspectRatioSheet) {
+          Icon(Icons.Filled.AspectRatio, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Custom W:H")
+        }
+      }
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        VhsAspectRatio.entries.forEach { ratio ->
+          FilterChip(
+            selected = project.aspectRatio == ratio,
+            onClick = {
+              if (ratio == VhsAspectRatio.CUSTOM) {
+                onUpdateAspectRatio(ratio, project.customAspectWidth, project.customAspectHeight)
+                onOpenAspectRatioSheet()
+              } else {
+                onUpdateAspectRatio(ratio, project.customAspectWidth, project.customAspectHeight)
+              }
+            },
+            label = {
+              Text(
+                if (ratio == VhsAspectRatio.CUSTOM && project.aspectRatio == VhsAspectRatio.CUSTOM) {
+                  "Custom (${project.aspectRatioLabel()})"
+                } else {
+                  ratio.label
+                }
+              )
+            },
+            colors =
+              FilterChipDefaults.filterChipColors(
+                selectedContainerColor = PhosphorCyan,
+                selectedLabelColor = CrtObsidian,
+              ),
+          )
+        }
+      }
 
       // Resolution / Quality Selector
       Text("Quality (${project.formatPreset.title})", style = MaterialTheme.typography.titleMedium)
@@ -1279,6 +1357,7 @@ fun StickersStudioSheet(
   var posX by remember { mutableFloatStateOf(0.24f) }
   var posY by remember { mutableFloatStateOf(0.22f) }
   var scale by remember { mutableFloatStateOf(1.0f) }
+  var rotationDeg by remember { mutableFloatStateOf(0f) }
   var intensity by remember { mutableFloatStateOf(0.95f) }
 
   ModalBottomSheet(
@@ -1336,6 +1415,9 @@ fun StickersStudioSheet(
       LabeledSlider("Sticker Size", "${(scale * 100).toInt()}%", scale, 0.5f..2.0f) {
         scale = it
       }
+      LabeledSlider("Rotation", "${rotationDeg.toInt()}°", rotationDeg, -180f..180f) {
+        rotationDeg = it
+      }
       LabeledSlider("Sticker Intensity", "${(intensity * 100).toInt()}%", intensity, 0.15f..1f) {
         intensity = it
       }
@@ -1348,6 +1430,7 @@ fun StickersStudioSheet(
               xFraction = posX,
               yFraction = posY,
               scale = scale,
+              rotationDegrees = rotationDeg,
               intensity = intensity,
               startMs = (startSec * 1000L).toLong(),
               durationMs = (durationSec * 1000L).toLong(),
@@ -1390,6 +1473,229 @@ fun StickersStudioSheet(
             }
           }
         }
+      }
+
+      Spacer(modifier = Modifier.height(12.dp))
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AspectRatioSheet(
+  project: TapeProject,
+  onUpdateAspectRatio: (VhsAspectRatio, Float, Float) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  var customWidthText by remember(project.customAspectWidth) {
+    mutableStateOf(
+      if (kotlin.math.abs(project.customAspectWidth - project.customAspectWidth.toInt()) < 0.05f)
+        project.customAspectWidth.toInt().toString()
+      else String.format("%.1f", project.customAspectWidth)
+    )
+  }
+  var customHeightText by remember(project.customAspectHeight) {
+    mutableStateOf(
+      if (kotlin.math.abs(project.customAspectHeight - project.customAspectHeight.toInt()) < 0.05f)
+        project.customAspectHeight.toInt().toString()
+      else String.format("%.1f", project.customAspectHeight)
+    )
+  }
+  val (outW, outH) = project.outputDimensions()
+
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    containerColor = CrtDeckCharcoal,
+    contentColor = TapeLabelCream,
+  ) {
+    Column(
+      modifier =
+        Modifier.fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .navigationBarsPadding()
+          .padding(horizontal = 20.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Video Aspect Ratio", style = MaterialTheme.typography.headlineSmall)
+          Text(
+            text = "Applies to both CRT preview and exported MP4 (${outW}×${outH} px)",
+            style = MaterialTheme.typography.bodyMedium,
+            color = PhosphorCyan,
+          )
+        }
+        OutlinedButton(
+          onClick = {
+            when (project.aspectRatio) {
+              VhsAspectRatio.RATIO_16_9 ->
+                onUpdateAspectRatio(
+                  VhsAspectRatio.RATIO_9_16,
+                  project.customAspectWidth,
+                  project.customAspectHeight,
+                )
+              VhsAspectRatio.RATIO_9_16 ->
+                onUpdateAspectRatio(
+                  VhsAspectRatio.RATIO_16_9,
+                  project.customAspectWidth,
+                  project.customAspectHeight,
+                )
+              VhsAspectRatio.RATIO_4_3 ->
+                onUpdateAspectRatio(
+                  VhsAspectRatio.RATIO_3_4,
+                  project.customAspectWidth,
+                  project.customAspectHeight,
+                )
+              VhsAspectRatio.RATIO_3_4 ->
+                onUpdateAspectRatio(
+                  VhsAspectRatio.RATIO_4_3,
+                  project.customAspectWidth,
+                  project.customAspectHeight,
+                )
+              VhsAspectRatio.RATIO_4_5 ->
+                onUpdateAspectRatio(VhsAspectRatio.CUSTOM, 5f, 4f)
+              VhsAspectRatio.RATIO_21_9 ->
+                onUpdateAspectRatio(VhsAspectRatio.CUSTOM, 9f, 21f)
+              VhsAspectRatio.RATIO_1_1 ->
+                onUpdateAspectRatio(
+                  VhsAspectRatio.RATIO_1_1,
+                  project.customAspectWidth,
+                  project.customAspectHeight,
+                )
+              VhsAspectRatio.CUSTOM ->
+                onUpdateAspectRatio(
+                  VhsAspectRatio.CUSTOM,
+                  project.customAspectHeight,
+                  project.customAspectWidth,
+                )
+            }
+          },
+          modifier = Modifier.testTag("swap_aspect_button"),
+        ) {
+          Icon(Icons.Filled.SwapHoriz, contentDescription = "Swap orientation")
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Flip")
+        }
+      }
+
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        VhsAspectRatio.entries.forEach { ratio ->
+          FilterChip(
+            selected = project.aspectRatio == ratio,
+            onClick = {
+              onUpdateAspectRatio(ratio, project.customAspectWidth, project.customAspectHeight)
+            },
+            label = { Text(ratio.label) },
+            colors =
+              FilterChipDefaults.filterChipColors(
+                selectedContainerColor = AnalogAmber,
+                selectedLabelColor = CrtObsidian,
+              ),
+            modifier = Modifier.testTag("aspect_chip_${ratio.name.lowercase()}"),
+          )
+        }
+      }
+
+      // Custom Any-Ratio Builder
+      Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = CrtElevatedSurface,
+        border =
+          BorderStroke(
+            1.dp,
+            if (project.aspectRatio == VhsAspectRatio.CUSTOM) PhosphorCyan else TapeSubtleBorder,
+          ),
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Text(
+            text = "Custom Ratio (Any W : H)",
+            style = MaterialTheme.typography.titleMedium,
+            color = if (project.aspectRatio == VhsAspectRatio.CUSTOM) PhosphorCyan else TapeLabelCream,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            OutlinedTextField(
+              value = customWidthText,
+              onValueChange = { raw ->
+                customWidthText = raw
+                val parsedW = raw.toFloatOrNull()
+                if (parsedW != null && parsedW > 0f) {
+                  onUpdateAspectRatio(
+                    VhsAspectRatio.CUSTOM,
+                    parsedW.coerceIn(1f, 100f),
+                    project.customAspectHeight,
+                  )
+                }
+              },
+              label = { Text("Width") },
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+              modifier = Modifier.weight(1f).testTag("custom_aspect_width_input"),
+            )
+            Text(":", style = MaterialTheme.typography.titleLarge, color = AnalogAmber)
+            OutlinedTextField(
+              value = customHeightText,
+              onValueChange = { raw ->
+                customHeightText = raw
+                val parsedH = raw.toFloatOrNull()
+                if (parsedH != null && parsedH > 0f) {
+                  onUpdateAspectRatio(
+                    VhsAspectRatio.CUSTOM,
+                    project.customAspectWidth,
+                    parsedH.coerceIn(1f, 100f),
+                  )
+                }
+              },
+              label = { Text("Height") },
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+              modifier = Modifier.weight(1f).testTag("custom_aspect_height_input"),
+            )
+          }
+
+          LabeledSlider(
+            "Custom Width Part",
+            customWidthText,
+            project.customAspectWidth,
+            1f..32f,
+          ) { nextW ->
+            val rounded = (nextW * 10f).roundToInt() / 10f
+            onUpdateAspectRatio(VhsAspectRatio.CUSTOM, rounded, project.customAspectHeight)
+          }
+          LabeledSlider(
+            "Custom Height Part",
+            customHeightText,
+            project.customAspectHeight,
+            1f..32f,
+          ) { nextH ->
+            val rounded = (nextH * 10f).roundToInt() / 10f
+            onUpdateAspectRatio(VhsAspectRatio.CUSTOM, project.customAspectWidth, rounded)
+          }
+        }
+      }
+
+      Button(
+        onClick = onDismiss,
+        colors = ButtonDefaults.buttonColors(containerColor = AnalogAmber, contentColor = CrtObsidian),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("aspect_ratio_done_button"),
+      ) {
+        Text("Apply ${project.aspectRatioLabel()} (${outW}×${outH} px)", fontWeight = FontWeight.Bold)
       }
 
       Spacer(modifier = Modifier.height(12.dp))

@@ -6,6 +6,7 @@ import com.example.model.GenerationLossConfig
 import com.example.model.TapeProject
 import com.example.model.TextOverlayItem
 import com.example.model.TimelineClip
+import com.example.model.VhsAspectRatio
 import com.example.model.VhsEffectLayer
 import com.example.model.VhsFormatPreset
 import com.example.model.VhsResolution
@@ -39,6 +40,9 @@ data class TapeProjectEntity(
   val exportResolutionName: String,
   val exportFps: Float,
   val deinterlaceForYouTube: Boolean,
+  val aspectRatioName: String = "AUTO",
+  val customAspectWidth: Float = 16f,
+  val customAspectHeight: Float = 9f,
   val lastExportedUri: String?,
 )
 
@@ -52,6 +56,9 @@ fun TapeProjectEntity.toDomain(): TapeProject {
     VhsFormatPreset.entries.firstOrNull { it.name == formatPresetName } ?: VhsFormatPreset.STANDARD_VHS
   val resolution =
     VhsResolution.entries.firstOrNull { it.name == exportResolutionName } ?: preset.defaultResolution
+  val resolvedAspectRatio =
+    VhsAspectRatio.entries.firstOrNull { it.name == aspectRatioName }
+      ?: if (preset.isWidescreen) VhsAspectRatio.RATIO_16_9 else VhsAspectRatio.RATIO_4_3
   val clips =
     runCatching { projectJson.decodeFromString<List<TimelineClip>>(clipsJson) }
       .getOrDefault(emptyList())
@@ -92,6 +99,9 @@ fun TapeProjectEntity.toDomain(): TapeProject {
     exportResolution = resolution,
     exportFps = exportFps,
     deinterlaceForYouTube = deinterlaceForYouTube,
+    aspectRatio = resolvedAspectRatio,
+    customAspectWidth = customAspectWidth.coerceIn(1f, 100f),
+    customAspectHeight = customAspectHeight.coerceIn(1f, 100f),
     lastExportedUri = lastExportedUri,
   )
 }
@@ -122,5 +132,8 @@ fun TapeProject.toEntity(): TapeProjectEntity =
     exportResolutionName = exportResolution.name,
     exportFps = exportFps,
     deinterlaceForYouTube = deinterlaceForYouTube,
+    aspectRatioName = aspectRatio.name,
+    customAspectWidth = customAspectWidth,
+    customAspectHeight = customAspectHeight,
     lastExportedUri = lastExportedUri,
   )

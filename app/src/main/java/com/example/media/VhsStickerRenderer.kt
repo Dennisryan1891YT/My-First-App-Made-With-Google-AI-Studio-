@@ -65,6 +65,11 @@ object VhsStickerRenderer {
       textSize = baseSize * 0.44f
     }
 
+    canvas.save()
+    if (sticker.rotationDegrees != 0f) {
+      canvas.rotate(sticker.rotationDegrees, cx, cy)
+    }
+
     when (sticker.type) {
       VhsStickerType.REC_DOT -> {
         val w = baseSize * 2.1f
@@ -151,5 +156,6 @@ object VhsStickerRenderer {
         canvas.drawPath(path, strokePaint)
       }
     }
+    canvas.restore()
   }
 }

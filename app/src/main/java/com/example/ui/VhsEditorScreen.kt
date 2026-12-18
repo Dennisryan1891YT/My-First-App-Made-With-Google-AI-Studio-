@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
@@ -95,6 +96,7 @@ import com.example.model.MediaClipType
 import com.example.model.TapeProject
 import com.example.model.TextOverlayItem
 import com.example.model.TimelineClip
+import com.example.model.VhsAspectRatio
 import com.example.model.VhsEffectLayer
 import com.example.model.VhsResolution
 import com.example.model.VhsStickerItem
@@ -121,6 +123,7 @@ private enum class ActiveEditorSheet {
   EFFECTS,
   STICKERS,
   GEN_LOSS,
+  ASPECT_RATIO,
   PROCESS_EXPORT,
 }
 
@@ -129,6 +132,7 @@ private enum class ActiveEditorSheet {
 fun VhsEditorScreen(
   project: TapeProject,
   playheadMs: Long,
+  seekNonce: Int,
   isPlaying: Boolean,
   defaultPhotoDurationMs: Long,
   deviceAudioTracks: List<DeviceAudioTrack>,
@@ -161,6 +165,7 @@ fun VhsEditorScreen(
   onUpdateAnalogSignal: (Float, Float, Float, Float, Float) -> Unit,
   onUpdateGenLoss: (GenerationLossConfig) -> Unit,
   onUpdateExportSettings: (VhsResolution, Float, Boolean) -> Unit,
+  onUpdateAspectRatio: (VhsAspectRatio, Float, Float) -> Unit,
   onStartExport: () -> Unit,
   onCancelExport: () -> Unit,
   onResetExportState: () -> Unit,
@@ -170,6 +175,10 @@ fun VhsEditorScreen(
   var activeSheet by remember { mutableStateOf(ActiveEditorSheet.NONE) }
   var showRenameDialog by remember { mutableStateOf(false) }
   var selectedPhotoClip by remember { mutableStateOf<TimelineClip?>(null) }
+  var selectedTextId by remember { mutableStateOf<String?>(null) }
+  var selectedStickerId by remember { mutableStateOf<String?>(null) }
+  var editingTextItem by remember { mutableStateOf<TextOverlayItem?>(null) }
+  var editingStickerItem by remember { mutableStateOf<VhsStickerItem?>(null) }
 
   val totalDurationMs = project.totalDurationMs()
 
@@ -270,7 +279,23 @@ fun VhsEditorScreen(
           CrtPreviewMonitor(
             project = project,
             playheadMs = playheadMs,
+            seekNonce = seekNonce,
             isPlaying = isPlaying,
+            suspendPlayers = exportState is ExportState.Exporting,
+            selectedTextId = selectedTextId,
+            selectedStickerId = selectedStickerId,
+            onSelectText = { selectedTextId = it },
+            onSelectSticker = { selectedStickerId = it },
+            onUpdateTextOverlay = onUpsertText,
+            onEditTextRequested = { editingTextItem = it },
+            onRemoveText = onRemoveText,
+            onUpdateSticker = onUpsertSticker,
+            onEditStickerRequested = { editingStickerItem = it },
+            onRemoveSticker = onRemoveSticker,
+            onJumpToGenLoss = {
+              val gl = project.generationLoss
+              onSeekTo((gl.startMs + (gl.durationMs / 4L).coerceAtMost(600L)).coerceAtMost(totalDurationMs))
+            },
           )
 
           // Transport & Scrollable Timeline Scrubber: Rewind, Play/Pause, Fast Forward + Scrollable Scrubber
@@ -343,12 +368,56 @@ fun VhsEditorScreen(
                 colors = SliderDefaults.colors(thumbColor = PhosphorCyan, activeTrackColor = PhosphorCyan),
                 modifier = Modifier.fillMaxWidth().testTag("timeline_scrubber_slider"),
               )
+
+              // Visual Timeline Range Bar showing where Generation Loss, Effects & Stickers sit
+              if (project.generationLoss.enabled || project.effects.isNotEmpty() || project.stickers.isNotEmpty()) {
+                val safeTotal = totalDurationMs.coerceAtLeast(1000L).toFloat()
+                Canvas(
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .height(6.dp)
+                      .padding(horizontal = 10.dp)
+                      .clip(RoundedCornerShape(3.dp))
+                      .background(Color(0xFF1A202D))
+                ) {
+                  project.effects.forEach { fx ->
+                    val s = (fx.startMs / safeTotal).coerceIn(0f, 1f) * size.width
+                    val e = ((fx.startMs + fx.durationMs) / safeTotal).coerceIn(0f, 1f) * size.width
+                    drawRect(
+                      color = AnalogAmber.copy(alpha = 0.85f),
+                      topLeft = Offset(s, 0f),
+                      size = Size((e - s).coerceAtLeast(4f), size.height * 0.5f),
+                    )
+                  }
+                  project.stickers.forEach { st ->
+                    val s = (st.startMs / safeTotal).coerceIn(0f, 1f) * size.width
+                    val e = ((st.startMs + st.durationMs) / safeTotal).coerceIn(0f, 1f) * size.width
+                    drawRect(
+                      color = PhosphorCyan.copy(alpha = 0.85f),
+                      topLeft = Offset(s, size.height * 0.5f),
+                      size = Size((e - s).coerceAtLeast(4f), size.height * 0.5f),
+                    )
+                  }
+                  if (project.generationLoss.enabled) {
+                    val s = (project.generationLoss.startMs / safeTotal).coerceIn(0f, 1f) * size.width
+                    val e =
+                      ((project.generationLoss.startMs + project.generationLoss.durationMs) / safeTotal)
+                        .coerceIn(0f, 1f) * size.width
+                    drawRect(
+                      color = VhsCrimson.copy(alpha = 0.95f),
+                      topLeft = Offset(s, 0f),
+                      size = Size((e - s).coerceAtLeast(6f), size.height),
+                    )
+                  }
+                }
+              }
             }
           }
 
           // Timeline Reel Strip
           TimelineClipStrip(
             project = project,
+            onOpenAspectRatio = { activeSheet = ActiveEditorSheet.ASPECT_RATIO },
             onAddMedia = { activeSheet = ActiveEditorSheet.ADD_MEDIA },
             onSelectClip = { clip ->
               if (clip.type == MediaClipType.PHOTO) selectedPhotoClip = clip
@@ -448,6 +517,142 @@ fun VhsEditorScreen(
     )
   }
 
+  // Inline Edit Text Dialog (opened from selected text border / double-tap on video)
+  editingTextItem?.let { initialText ->
+    val liveItem = project.textOverlays.firstOrNull { it.id == initialText.id } ?: initialText
+    var draftText by remember(liveItem.id) { mutableStateOf(liveItem.text) }
+    var draftSize by remember(liveItem.id) { mutableStateOf(liveItem.fontSizeSp) }
+    var draftRotation by remember(liveItem.id) { mutableStateOf(liveItem.rotationDegrees) }
+    var draftColor by remember(liveItem.id) { mutableStateOf(liveItem.colorArgb) }
+    val swatches =
+      listOf(
+        0xFFF3EFE6.toInt(),
+        0xFFFF9E2C.toInt(),
+        0xFF3CE8D9.toInt(),
+        0xFFFF3B6B.toInt(),
+        0xFFFFEE58.toInt(),
+        0xFF69F0AE.toInt(),
+      )
+    AlertDialog(
+      onDismissRequest = { editingTextItem = null },
+      containerColor = CrtDeckCharcoal,
+      title = { Text("Edit Text on Video") },
+      text = {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          OutlinedTextField(
+            value = draftText,
+            onValueChange = { draftText = it },
+            label = { Text("Text") },
+            modifier = Modifier.fillMaxWidth().testTag("inline_edit_text_input"),
+          )
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            swatches.forEach { argb ->
+              val sel = draftColor == argb
+              Box(
+                modifier =
+                  Modifier.size(30.dp)
+                    .clip(CircleShape)
+                    .background(Color(argb))
+                    .border(if (sel) 2.5.dp else 1.dp, if (sel) PhosphorCyan else TapeSubtleBorder, CircleShape)
+                    .clickable { draftColor = argb }
+              )
+            }
+          }
+          Text("Size: ${draftSize.toInt()}sp", fontFamily = ShareTechMonoFamily, style = MaterialTheme.typography.labelSmall, color = PhosphorCyan)
+          Slider(
+            value = draftSize,
+            onValueChange = { draftSize = it },
+            valueRange = 16f..80f,
+            colors = SliderDefaults.colors(thumbColor = AnalogAmber, activeTrackColor = AnalogAmber),
+          )
+          Text("Rotation: ${draftRotation.toInt()}°", fontFamily = ShareTechMonoFamily, style = MaterialTheme.typography.labelSmall, color = AnalogAmber)
+          Slider(
+            value = draftRotation,
+            onValueChange = { draftRotation = it },
+            valueRange = -180f..180f,
+            colors = SliderDefaults.colors(thumbColor = PhosphorCyan, activeTrackColor = PhosphorCyan),
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            if (draftText.isNotBlank()) {
+              onUpsertText(
+                liveItem.copy(
+                  text = draftText,
+                  fontSizeSp = draftSize,
+                  rotationDegrees = draftRotation,
+                  colorArgb = draftColor,
+                )
+              )
+            }
+            editingTextItem = null
+          },
+          modifier = Modifier.testTag("inline_edit_text_save_button"),
+        ) {
+          Text("Save")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { editingTextItem = null }) { Text("Cancel") }
+      },
+    )
+  }
+
+  // Inline Edit Sticker Dialog (scale, rotation, intensity, duration)
+  editingStickerItem?.let { initialSticker ->
+    val liveSticker = project.stickers.firstOrNull { it.id == initialSticker.id } ?: initialSticker
+    var draftScale by remember(liveSticker.id) { mutableStateOf(liveSticker.scale) }
+    var draftRotation by remember(liveSticker.id) { mutableStateOf(liveSticker.rotationDegrees) }
+    var draftIntensity by remember(liveSticker.id) { mutableStateOf(liveSticker.intensity) }
+    var draftDurationSec by remember(liveSticker.id) { mutableStateOf(liveSticker.durationMs / 1000f) }
+    AlertDialog(
+      onDismissRequest = { editingStickerItem = null },
+      containerColor = CrtDeckCharcoal,
+      title = { Text("Edit ${liveSticker.type.title} Sticker") },
+      text = {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text("Size: ${(draftScale * 100).toInt()}%", fontFamily = ShareTechMonoFamily, style = MaterialTheme.typography.labelSmall, color = PhosphorCyan)
+          Slider(value = draftScale, onValueChange = { draftScale = it }, valueRange = 0.4f..2.5f)
+          Text("Rotation: ${draftRotation.toInt()}°", fontFamily = ShareTechMonoFamily, style = MaterialTheme.typography.labelSmall, color = AnalogAmber)
+          Slider(value = draftRotation, onValueChange = { draftRotation = it }, valueRange = -180f..180f)
+          Text("Intensity: ${(draftIntensity * 100).toInt()}%", fontFamily = ShareTechMonoFamily, style = MaterialTheme.typography.labelSmall, color = PhosphorCyan)
+          Slider(value = draftIntensity, onValueChange = { draftIntensity = it }, valueRange = 0.15f..1f)
+          Text("Duration: ${String.format("%.1fs", draftDurationSec)}", fontFamily = ShareTechMonoFamily, style = MaterialTheme.typography.labelSmall, color = AnalogAmber)
+          Slider(value = draftDurationSec, onValueChange = { draftDurationSec = it }, valueRange = 0.5f..30f)
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            onUpsertSticker(
+              liveSticker.copy(
+                scale = draftScale,
+                rotationDegrees = draftRotation,
+                intensity = draftIntensity,
+                durationMs = (draftDurationSec * 1000L).toLong(),
+              )
+            )
+            editingStickerItem = null
+          },
+          modifier = Modifier.testTag("inline_edit_sticker_save_button"),
+        ) {
+          Text("Save")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { editingStickerItem = null }) { Text("Cancel") }
+      },
+    )
+  }
+
   // Active Tool Sheets
   when (activeSheet) {
     ActiveEditorSheet.NONE -> Unit
@@ -506,6 +711,16 @@ fun VhsEditorScreen(
       GenerationLossSheet(
         project = project,
         onUpdateGenLoss = onUpdateGenLoss,
+        onPreviewGenLoss = {
+          val gl = project.generationLoss
+          onSeekTo((gl.startMs + (gl.durationMs / 4L).coerceAtMost(600L)).coerceAtMost(totalDurationMs))
+        },
+        onDismiss = { activeSheet = ActiveEditorSheet.NONE },
+      )
+    ActiveEditorSheet.ASPECT_RATIO ->
+      AspectRatioSheet(
+        project = project,
+        onUpdateAspectRatio = onUpdateAspectRatio,
         onDismiss = { activeSheet = ActiveEditorSheet.NONE },
       )
     ActiveEditorSheet.PROCESS_EXPORT ->
@@ -513,6 +728,8 @@ fun VhsEditorScreen(
         project = project,
         exportState = exportState,
         onUpdateExportSettings = onUpdateExportSettings,
+        onUpdateAspectRatio = onUpdateAspectRatio,
+        onOpenAspectRatioSheet = { activeSheet = ActiveEditorSheet.ASPECT_RATIO },
         onStartExport = onStartExport,
         onCancelExport = onCancelExport,
         onDismiss = {
@@ -526,6 +743,7 @@ fun VhsEditorScreen(
 @Composable
 private fun TimelineClipStrip(
   project: TapeProject,
+  onOpenAspectRatio: () -> Unit,
   onAddMedia: () -> Unit,
   onSelectClip: (TimelineClip) -> Unit,
   onRemoveClip: (String) -> Unit,
@@ -541,7 +759,40 @@ private fun TimelineClipStrip(
         fontFamily = ShareTechMonoFamily,
         style = MaterialTheme.typography.labelSmall,
         color = AnalogAmber,
+        modifier = Modifier.weight(1f),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
       )
+      Spacer(modifier = Modifier.width(8.dp))
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = CrtElevatedSurface,
+        border = BorderStroke(1.dp, PhosphorCyan.copy(alpha = 0.65f)),
+        modifier =
+          Modifier.minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpenAspectRatio)
+            .testTag("aspect_ratio_button"),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.AspectRatio,
+            contentDescription = "Change video aspect ratio",
+            tint = PhosphorCyan,
+            modifier = Modifier.size(16.dp),
+          )
+          Text(
+            text = "Ratio ${project.aspectRatioLabel()}",
+            fontFamily = ShareTechMonoFamily,
+            style = MaterialTheme.typography.labelSmall,
+            color = TapeLabelCream,
+          )
+        }
+      }
     }
 
     if (project.clips.isEmpty()) {

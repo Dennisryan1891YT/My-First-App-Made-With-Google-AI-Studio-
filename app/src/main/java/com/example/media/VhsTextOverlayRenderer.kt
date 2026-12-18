@@ -41,6 +41,11 @@ object VhsTextOverlayRenderer {
       val cx = (item.xFraction.coerceIn(0.05f, 0.95f)) * safeW
       val cy = (item.yFraction.coerceIn(0.08f, 0.94f)) * safeH
 
+      canvas.save()
+      if (item.rotationDegrees != 0f) {
+        canvas.rotate(item.rotationDegrees, cx, cy)
+      }
+
       // Subtle analog phosphor shadow for readability on snow/bright scenes
       paint.color = Color.argb(190, 0, 0, 0)
       val lines = item.text.split("\n")
@@ -56,6 +61,7 @@ object VhsTextOverlayRenderer {
         val y = startY + idx * lineHeight
         canvas.drawText(line, cx, y, paint)
       }
+      canvas.restore()
     }
     return bitmap
   }

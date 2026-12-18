@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
         val activeProject by viewModel.activeProject.collectAsStateWithLifecycle()
         val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
         val playheadMs by viewModel.playheadMs.collectAsStateWithLifecycle()
+        val seekNonce by viewModel.seekNonce.collectAsStateWithLifecycle()
         val defaultPhotoDurationMs by viewModel.defaultPhotoDurationMs.collectAsStateWithLifecycle()
         val deviceAudioTracks by viewModel.deviceAudioTracks.collectAsStateWithLifecycle()
         val customFonts by viewModel.customFonts.collectAsStateWithLifecycle()
@@ -91,6 +92,7 @@ class MainActivity : ComponentActivity() {
               VhsEditorScreen(
                 project = project,
                 playheadMs = playheadMs,
+                seekNonce = seekNonce,
                 isPlaying = isPlaying,
                 defaultPhotoDurationMs = defaultPhotoDurationMs,
                 deviceAudioTracks = deviceAudioTracks,
@@ -134,6 +136,7 @@ class MainActivity : ComponentActivity() {
                 onUpdateAnalogSignal = viewModel::updateAnalogSignal,
                 onUpdateGenLoss = viewModel::updateGenerationLoss,
                 onUpdateExportSettings = viewModel::updateExportSettings,
+                onUpdateAspectRatio = viewModel::updateAspectRatio,
                 onStartExport = viewModel::startExport,
                 onCancelExport = viewModel::cancelExport,
                 onResetExportState = viewModel::resetExportState,
